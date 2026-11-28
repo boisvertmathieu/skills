@@ -1,0 +1,695 @@
+{
+  "versionSchema": "1.0",
+  "rapport": {
+    "id": "OBS-2026-11-27-002",
+    "titre": "Capacité de la grappe de production avant la période des Fêtes",
+    "type": "capacite",
+    "statut": "brouillon",
+    "genereLe": "2026-11-27T10:30:00-05:00",
+    "langue": "fr",
+    "auteur": {
+      "agent": "enqueteur-obs",
+      "versionAgent": "0.4.0",
+      "demandePar": "Gestion des opérations"
+    },
+    "classification": "interne"
+  },
+  "portee": {
+    "question": "La grappe de production peut-elle absorber le pic de trafic attendu du 26 décembre sans dégradation ?",
+    "services": [
+      "Grappe applicative de production (12 nœuds de travail)"
+    ],
+    "environnements": [
+      "Production"
+    ],
+    "fenetre": {
+      "debut": "2026-11-13T00:00:00-05:00",
+      "fin": "2026-11-27T00:00:00-05:00",
+      "fuseau": "America/Toronto"
+    },
+    "sources": [
+      {
+        "id": "S1",
+        "plateforme": "Dynatrace",
+        "nature": "metriques",
+        "description": "Utilisation CPU et mémoire des nœuds, 14 derniers jours"
+      },
+      {
+        "id": "S2",
+        "plateforme": "Splunk",
+        "nature": "journaux",
+        "description": "Volume de transactions du 26 décembre 2025 (référence de pointe)"
+      }
+    ]
+  },
+  "resume": {
+    "essentiel": "La grappe tient le pic attendu côté CPU, mais la mémoire atteindrait environ 92 % au pic : trop près de la limite. Ajouter 2 nœuds avant le 15 décembre ramène la mémoire à 78 %.",
+    "severite": "moyenne",
+    "etat": "sous-surveillance",
+    "confiance": "moyenne",
+    "pointsCles": [
+      "Pic attendu le 26 décembre : 1,8 fois le trafic actuel (selon l'an dernier)",
+      "CPU projeté au pic : 74 % (limite de confort : 80 %)",
+      "Mémoire projetée au pic : 92 % (limite de confort : 85 %)",
+      "La mémoire augmente d'environ 0,45 point par jour depuis deux semaines"
+    ]
+  },
+  "plan": [
+    "impact",
+    "constats",
+    "projection-pointe",
+    "recommandations",
+    "conceptsCles",
+    "portee",
+    "limites"
+  ],
+  "titresSections": {
+    "constats": "Observations des 14 derniers jours",
+    "impact": "Marge de capacité"
+  },
+  "conceptsCles": [
+    {
+      "terme": "Marge de capacité",
+      "definition": "Écart entre l'utilisation actuelle d'une ressource et la limite au-delà de laquelle le service risque de ralentir.",
+      "pertinence": "La marge mémoire est la plus faible et décide du nombre de nœuds à ajouter."
+    },
+    {
+      "terme": "Nœud de travail",
+      "definition": "Serveur de la grappe qui exécute les applications. Ajouter des nœuds ajoute du CPU et de la mémoire."
+    }
+  ],
+  "impact": {
+    "affaires": "Aucun impact actuel. Sans ajout de capacité, un ralentissement du service est probable pendant le pic du 26 décembre, journée où le volume de transactions est le plus élevé de l'année.",
+    "indicateurs": [
+      {
+        "libelle": "CPU moyen (pointe quotidienne)",
+        "valeur": "64 %",
+        "reference": "cible < 80 %"
+      },
+      {
+        "libelle": "Mémoire moyenne (pointe quotidienne)",
+        "valeur": "76 %",
+        "reference": "cible < 85 %"
+      },
+      {
+        "libelle": "Mémoire projetée au 26 déc.",
+        "valeur": "92 %",
+        "reference": "cible < 85 %",
+        "tendance": "hausse-negative"
+      }
+    ]
+  },
+  "constats": [
+    {
+      "id": "C1",
+      "titre": "La mémoire est la ressource la plus contrainte et elle augmente",
+      "severite": "moyenne",
+      "description": "Sur 14 jours, la pointe quotidienne de mémoire est passée d'environ 71 % à 77 %, soit environ 0,45 point par jour. Le CPU augmente aussi, mais à partir d'un niveau plus bas.",
+      "preuves": [
+        {
+          "type": "graphique",
+          "libelle": "Utilisation moyenne des nœuds de travail",
+          "source": "S1",
+          "graphique": {
+            "unite": "%",
+            "series": [
+              {
+                "nom": "Mémoire",
+                "points": [
+                  [
+                    "2026-11-13T00:00:00-05:00",
+                    66.1
+                  ],
+                  [
+                    "2026-11-13T06:00:00-05:00",
+                    66.3
+                  ],
+                  [
+                    "2026-11-13T12:00:00-05:00",
+                    69.7
+                  ],
+                  [
+                    "2026-11-13T18:00:00-05:00",
+                    67.0
+                  ],
+                  [
+                    "2026-11-14T00:00:00-05:00",
+                    65.7
+                  ],
+                  [
+                    "2026-11-14T06:00:00-05:00",
+                    66.4
+                  ],
+                  [
+                    "2026-11-14T12:00:00-05:00",
+                    71.4
+                  ],
+                  [
+                    "2026-11-14T18:00:00-05:00",
+                    65.4
+                  ],
+                  [
+                    "2026-11-15T00:00:00-05:00",
+                    68.0
+                  ],
+                  [
+                    "2026-11-15T06:00:00-05:00",
+                    67.6
+                  ],
+                  [
+                    "2026-11-15T12:00:00-05:00",
+                    70.6
+                  ],
+                  [
+                    "2026-11-15T18:00:00-05:00",
+                    67.2
+                  ],
+                  [
+                    "2026-11-16T00:00:00-05:00",
+                    65.9
+                  ],
+                  [
+                    "2026-11-16T06:00:00-05:00",
+                    67.3
+                  ],
+                  [
+                    "2026-11-16T12:00:00-05:00",
+                    73.5
+                  ],
+                  [
+                    "2026-11-16T18:00:00-05:00",
+                    68.6
+                  ],
+                  [
+                    "2026-11-17T00:00:00-05:00",
+                    68.7
+                  ],
+                  [
+                    "2026-11-17T06:00:00-05:00",
+                    69.1
+                  ],
+                  [
+                    "2026-11-17T12:00:00-05:00",
+                    71.6
+                  ],
+                  [
+                    "2026-11-17T18:00:00-05:00",
+                    67.0
+                  ],
+                  [
+                    "2026-11-18T00:00:00-05:00",
+                    68.1
+                  ],
+                  [
+                    "2026-11-18T06:00:00-05:00",
+                    67.7
+                  ],
+                  [
+                    "2026-11-18T12:00:00-05:00",
+                    72.9
+                  ],
+                  [
+                    "2026-11-18T18:00:00-05:00",
+                    68.5
+                  ],
+                  [
+                    "2026-11-19T00:00:00-05:00",
+                    69.9
+                  ],
+                  [
+                    "2026-11-19T06:00:00-05:00",
+                    70.0
+                  ],
+                  [
+                    "2026-11-19T12:00:00-05:00",
+                    75.2
+                  ],
+                  [
+                    "2026-11-19T18:00:00-05:00",
+                    67.7
+                  ],
+                  [
+                    "2026-11-20T00:00:00-05:00",
+                    70.5
+                  ],
+                  [
+                    "2026-11-20T06:00:00-05:00",
+                    69.4
+                  ],
+                  [
+                    "2026-11-20T12:00:00-05:00",
+                    73.3
+                  ],
+                  [
+                    "2026-11-20T18:00:00-05:00",
+                    69.4
+                  ],
+                  [
+                    "2026-11-21T00:00:00-05:00",
+                    68.3
+                  ],
+                  [
+                    "2026-11-21T06:00:00-05:00",
+                    71.1
+                  ],
+                  [
+                    "2026-11-21T12:00:00-05:00",
+                    75.5
+                  ],
+                  [
+                    "2026-11-21T18:00:00-05:00",
+                    68.6
+                  ],
+                  [
+                    "2026-11-22T00:00:00-05:00",
+                    70.9
+                  ],
+                  [
+                    "2026-11-22T06:00:00-05:00",
+                    68.7
+                  ],
+                  [
+                    "2026-11-22T12:00:00-05:00",
+                    73.7
+                  ],
+                  [
+                    "2026-11-22T18:00:00-05:00",
+                    69.5
+                  ],
+                  [
+                    "2026-11-23T00:00:00-05:00",
+                    71.9
+                  ],
+                  [
+                    "2026-11-23T06:00:00-05:00",
+                    72.0
+                  ],
+                  [
+                    "2026-11-23T12:00:00-05:00",
+                    74.2
+                  ],
+                  [
+                    "2026-11-23T18:00:00-05:00",
+                    69.1
+                  ],
+                  [
+                    "2026-11-24T00:00:00-05:00",
+                    70.7
+                  ],
+                  [
+                    "2026-11-24T06:00:00-05:00",
+                    69.9
+                  ],
+                  [
+                    "2026-11-24T12:00:00-05:00",
+                    77.1
+                  ],
+                  [
+                    "2026-11-24T18:00:00-05:00",
+                    72.3
+                  ],
+                  [
+                    "2026-11-25T00:00:00-05:00",
+                    71.0
+                  ],
+                  [
+                    "2026-11-25T06:00:00-05:00",
+                    71.5
+                  ],
+                  [
+                    "2026-11-25T12:00:00-05:00",
+                    76.7
+                  ],
+                  [
+                    "2026-11-25T18:00:00-05:00",
+                    71.8
+                  ],
+                  [
+                    "2026-11-26T00:00:00-05:00",
+                    71.9
+                  ],
+                  [
+                    "2026-11-26T06:00:00-05:00",
+                    72.5
+                  ],
+                  [
+                    "2026-11-26T12:00:00-05:00",
+                    76.3
+                  ],
+                  [
+                    "2026-11-26T18:00:00-05:00",
+                    71.9
+                  ]
+                ]
+              },
+              {
+                "nom": "CPU",
+                "points": [
+                  [
+                    "2026-11-13T00:00:00-05:00",
+                    46.4
+                  ],
+                  [
+                    "2026-11-13T06:00:00-05:00",
+                    47.2
+                  ],
+                  [
+                    "2026-11-13T12:00:00-05:00",
+                    62.8
+                  ],
+                  [
+                    "2026-11-13T18:00:00-05:00",
+                    45.1
+                  ],
+                  [
+                    "2026-11-14T00:00:00-05:00",
+                    47.2
+                  ],
+                  [
+                    "2026-11-14T06:00:00-05:00",
+                    51.6
+                  ],
+                  [
+                    "2026-11-14T12:00:00-05:00",
+                    64.6
+                  ],
+                  [
+                    "2026-11-14T18:00:00-05:00",
+                    49.4
+                  ],
+                  [
+                    "2026-11-15T00:00:00-05:00",
+                    50.0
+                  ],
+                  [
+                    "2026-11-15T06:00:00-05:00",
+                    49.3
+                  ],
+                  [
+                    "2026-11-15T12:00:00-05:00",
+                    64.2
+                  ],
+                  [
+                    "2026-11-15T18:00:00-05:00",
+                    50.7
+                  ],
+                  [
+                    "2026-11-16T00:00:00-05:00",
+                    48.6
+                  ],
+                  [
+                    "2026-11-16T06:00:00-05:00",
+                    52.0
+                  ],
+                  [
+                    "2026-11-16T12:00:00-05:00",
+                    65.1
+                  ],
+                  [
+                    "2026-11-16T18:00:00-05:00",
+                    51.1
+                  ],
+                  [
+                    "2026-11-17T00:00:00-05:00",
+                    49.8
+                  ],
+                  [
+                    "2026-11-17T06:00:00-05:00",
+                    50.1
+                  ],
+                  [
+                    "2026-11-17T12:00:00-05:00",
+                    66.7
+                  ],
+                  [
+                    "2026-11-17T18:00:00-05:00",
+                    48.2
+                  ],
+                  [
+                    "2026-11-18T00:00:00-05:00",
+                    53.8
+                  ],
+                  [
+                    "2026-11-18T06:00:00-05:00",
+                    51.8
+                  ],
+                  [
+                    "2026-11-18T12:00:00-05:00",
+                    65.0
+                  ],
+                  [
+                    "2026-11-18T18:00:00-05:00",
+                    50.1
+                  ],
+                  [
+                    "2026-11-19T00:00:00-05:00",
+                    52.1
+                  ],
+                  [
+                    "2026-11-19T06:00:00-05:00",
+                    52.7
+                  ],
+                  [
+                    "2026-11-19T12:00:00-05:00",
+                    67.7
+                  ],
+                  [
+                    "2026-11-19T18:00:00-05:00",
+                    52.6
+                  ],
+                  [
+                    "2026-11-20T00:00:00-05:00",
+                    54.4
+                  ],
+                  [
+                    "2026-11-20T06:00:00-05:00",
+                    54.6
+                  ],
+                  [
+                    "2026-11-20T12:00:00-05:00",
+                    67.5
+                  ],
+                  [
+                    "2026-11-20T18:00:00-05:00",
+                    54.2
+                  ],
+                  [
+                    "2026-11-21T00:00:00-05:00",
+                    51.5
+                  ],
+                  [
+                    "2026-11-21T06:00:00-05:00",
+                    54.9
+                  ],
+                  [
+                    "2026-11-21T12:00:00-05:00",
+                    64.3
+                  ],
+                  [
+                    "2026-11-21T18:00:00-05:00",
+                    52.3
+                  ],
+                  [
+                    "2026-11-22T00:00:00-05:00",
+                    52.2
+                  ],
+                  [
+                    "2026-11-22T06:00:00-05:00",
+                    55.6
+                  ],
+                  [
+                    "2026-11-22T12:00:00-05:00",
+                    68.1
+                  ],
+                  [
+                    "2026-11-22T18:00:00-05:00",
+                    54.7
+                  ],
+                  [
+                    "2026-11-23T00:00:00-05:00",
+                    56.3
+                  ],
+                  [
+                    "2026-11-23T06:00:00-05:00",
+                    54.0
+                  ],
+                  [
+                    "2026-11-23T12:00:00-05:00",
+                    66.9
+                  ],
+                  [
+                    "2026-11-23T18:00:00-05:00",
+                    54.6
+                  ],
+                  [
+                    "2026-11-24T00:00:00-05:00",
+                    52.8
+                  ],
+                  [
+                    "2026-11-24T06:00:00-05:00",
+                    55.3
+                  ],
+                  [
+                    "2026-11-24T12:00:00-05:00",
+                    65.9
+                  ],
+                  [
+                    "2026-11-24T18:00:00-05:00",
+                    53.5
+                  ],
+                  [
+                    "2026-11-25T00:00:00-05:00",
+                    57.6
+                  ],
+                  [
+                    "2026-11-25T06:00:00-05:00",
+                    55.0
+                  ],
+                  [
+                    "2026-11-25T12:00:00-05:00",
+                    70.1
+                  ],
+                  [
+                    "2026-11-25T18:00:00-05:00",
+                    55.6
+                  ],
+                  [
+                    "2026-11-26T00:00:00-05:00",
+                    58.4
+                  ],
+                  [
+                    "2026-11-26T06:00:00-05:00",
+                    55.4
+                  ],
+                  [
+                    "2026-11-26T12:00:00-05:00",
+                    68.2
+                  ],
+                  [
+                    "2026-11-26T18:00:00-05:00",
+                    58.7
+                  ]
+                ]
+              }
+            ],
+            "seuil": {
+              "valeur": 85,
+              "libelle": "Limite de confort 85 %"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "id": "C2",
+      "titre": "Trois nœuds dépassent déjà 85 % de mémoire en pointe",
+      "severite": "faible",
+      "description": "La charge n'est pas répartie également : trois nœuds portent les applications les plus gourmandes.",
+      "preuves": [
+        {
+          "type": "tableau",
+          "libelle": "Nœuds les plus chargés (pointe quotidienne moyenne)",
+          "source": "S1",
+          "colonnes": [
+            "Nœud",
+            "Mémoire",
+            "CPU"
+          ],
+          "lignes": [
+            [
+              "noeud-07",
+              "88 %",
+              "71 %"
+            ],
+            [
+              "noeud-03",
+              "86 %",
+              "69 %"
+            ],
+            [
+              "noeud-11",
+              "85 %",
+              "66 %"
+            ]
+          ]
+        }
+      ]
+    }
+  ],
+  "sections": [
+    {
+      "id": "projection-pointe",
+      "titre": "Projection pour le 26 décembre",
+      "blocs": [
+        {
+          "type": "texte",
+          "texte": "La projection applique au niveau prévu pour la mi-décembre le rapport entre le pic du 26 décembre 2025 et la moyenne de novembre 2025 (1,8 fois), en supposant une répartition des applications semblable."
+        },
+        {
+          "type": "tableau",
+          "colonnes": [
+            "Scénario",
+            "CPU au pic",
+            "Mémoire au pic",
+            "Verdict"
+          ],
+          "lignes": [
+            [
+              "Grappe actuelle (12 nœuds)",
+              "74 %",
+              "92 %",
+              "Risque de ralentissement"
+            ],
+            [
+              "+ 2 nœuds (14 nœuds)",
+              "63 %",
+              "78 %",
+              "Marge suffisante"
+            ],
+            [
+              "+ 1 nœud (13 nœuds)",
+              "68 %",
+              "85 %",
+              "À la limite"
+            ]
+          ]
+        },
+        {
+          "type": "encadre",
+          "ton": "attention",
+          "titre": "Hypothèse clé",
+          "texte": "Si le pic dépasse celui de l'an dernier de plus de 15 %, même 14 nœuds seraient à la limite. Une vérification des prévisions commerciales est recommandée."
+        }
+      ]
+    }
+  ],
+  "recommandations": [
+    {
+      "id": "R1",
+      "action": "Ajouter 2 nœuds de travail à la grappe de production avant le 15 décembre.",
+      "priorite": "court-terme",
+      "justification": "Ramène la mémoire projetée au pic à 78 %.",
+      "constatsLies": [
+        "C1"
+      ]
+    },
+    {
+      "id": "R2",
+      "action": "Rééquilibrer les applications des nœuds 07, 03 et 11.",
+      "priorite": "court-terme",
+      "constatsLies": [
+        "C2"
+      ]
+    },
+    {
+      "id": "R3",
+      "action": "Refaire cette analyse le 15 décembre avec les données à jour.",
+      "priorite": "immediate"
+    }
+  ],
+  "limites": [
+    "La projection suppose que le pic de cette année ressemble à celui de l'an dernier.",
+    "La consommation de stockage et de réseau n'a pas été analysée.",
+    "Les limites de confort (80 % CPU, 85 % mémoire) sont des valeurs usuelles, pas des seuils officiels de l'équipe."
+  ]
+}

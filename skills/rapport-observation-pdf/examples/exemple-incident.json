@@ -1,0 +1,676 @@
+{
+  "versionSchema": "1.0",
+  "rapport": {
+    "id": "OBS-2026-11-27-001",
+    "titre": "Dégradation du temps de réponse du service de paiements",
+    "type": "incident",
+    "statut": "brouillon",
+    "genereLe": "2026-11-27T16:10:00-05:00",
+    "langue": "fr",
+    "auteur": {
+      "agent": "enqueteur-obs",
+      "versionAgent": "0.4.0",
+      "demandePar": "Équipe Stabilité"
+    },
+    "classification": "interne",
+    "billetsLies": [
+      "INC-104233",
+      "CHG-55871"
+    ]
+  },
+  "portee": {
+    "question": "Pourquoi le service de paiements a-t-il ralenti entre 14 h et 15 h le 27 novembre, et l'incident est-il résolu ?",
+    "services": [
+      "paiements-api",
+      "paiements-db (PostgreSQL)"
+    ],
+    "environnements": [
+      "Production"
+    ],
+    "fenetre": {
+      "debut": "2026-11-27T13:30:00-05:00",
+      "fin": "2026-11-27T15:30:00-05:00",
+      "fuseau": "America/Toronto"
+    },
+    "sources": [
+      {
+        "id": "S1",
+        "plateforme": "Dynatrace",
+        "nature": "problemes",
+        "description": "Problème P-2611-0412 et métriques du service paiements-api",
+        "lien": "https://dynatrace.example.com/ui/problems/P-2611-0412"
+      },
+      {
+        "id": "S2",
+        "plateforme": "Splunk",
+        "nature": "journaux",
+        "description": "Journaux applicatifs, index app_paiements",
+        "lien": "https://splunk.example.com/en-US/app/search/search"
+      },
+      {
+        "id": "S3",
+        "plateforme": "Outil de gestion des changements",
+        "nature": "changements",
+        "description": "Changements déployés en production le 27 novembre"
+      }
+    ]
+  },
+  "resume": {
+    "essentiel": "Le temps de réponse (p95) du service de paiements a quadruplé de 14 h 05 à 14 h 52 : le pool de connexions à la base de données était saturé après le déploiement 4.12. Le retour arrière a tout rétabli ; aucune transaction perdue.",
+    "severite": "elevee",
+    "etat": "resolu",
+    "confiance": "elevee",
+    "pointsCles": [
+      "p95 passé de 310 ms à 1,45 s pendant 47 minutes",
+      "Taux d'erreurs HTTP 5xx monté à 3,8 % (normal : 0,2 %), surtout des délais d'attente",
+      "Pool JDBC à 50/50 connexions pendant tout l'incident",
+      "Cause probable : la version 4.12 garde une connexion ouverte pendant un appel externe",
+      "Retour arrière à 14 h 49 ; service normal depuis 14 h 52"
+    ]
+  },
+  "conceptsCles": [
+    {
+      "terme": "Pool de connexions",
+      "definition": "Nombre limité de connexions à la base de données que l'application partage entre toutes les requêtes (ici 50).",
+      "pertinence": "Quand toutes les connexions sont occupées, les nouveaux paiements attendent leur tour, puis échouent après 30 secondes."
+    },
+    {
+      "terme": "Temps de réponse p95",
+      "definition": "Durée sous laquelle 95 % des requêtes sont servies. Il reflète l'expérience des clients les plus touchés.",
+      "pertinence": "C'est l'indicateur de l'objectif de service (800 ms) qui a été dépassé."
+    }
+  ],
+  "impact": {
+    "affaires": "Environ 2 300 paiements ont pris plus de 5 secondes et 410 ont échoué avec un délai d'attente. Les clients ont pu réessayer : aucun paiement en double ni perdu n'a été trouvé dans les journaux. Aucun enjeu réglementaire identifié.",
+    "duree": "47 min",
+    "indicateurs": [
+      {
+        "libelle": "Temps de réponse p95",
+        "valeur": "1,45 s",
+        "reference": "310 ms",
+        "tendance": "hausse-negative"
+      },
+      {
+        "libelle": "Erreurs 5xx",
+        "valeur": "3,8 %",
+        "reference": "0,2 %",
+        "tendance": "hausse-negative"
+      },
+      {
+        "libelle": "Paiements échoués",
+        "valeur": "410",
+        "reference": "≈ 15 / h",
+        "tendance": "hausse-negative"
+      }
+    ],
+    "slo": [
+      {
+        "nom": "Disponibilité paiements-api (30 j)",
+        "cible": "99,9 %",
+        "mesure": "99,87 %",
+        "respecte": false
+      },
+      {
+        "nom": "p95 < 800 ms (30 j)",
+        "cible": "99 %",
+        "mesure": "99,2 %",
+        "respecte": true
+      }
+    ]
+  },
+  "chronologie": [
+    {
+      "heure": "2026-11-27T13:58:00-05:00",
+      "evenement": "Déploiement de paiements-api 4.12 en production (changement CHG-55871).",
+      "type": "changement",
+      "source": "S3"
+    },
+    {
+      "heure": "2026-11-27T14:05:00-05:00",
+      "evenement": "Le p95 dépasse 800 ms ; le pool JDBC atteint 50/50.",
+      "type": "symptome",
+      "source": "S1"
+    },
+    {
+      "heure": "2026-11-27T14:11:00-05:00",
+      "evenement": "Dynatrace ouvre le problème P-2611-0412 (dégradation du temps de réponse).",
+      "type": "detection",
+      "source": "S1"
+    },
+    {
+      "heure": "2026-11-27T14:14:00-05:00",
+      "evenement": "Premières erreurs « Connection is not available, request timed out after 30000ms ».",
+      "type": "symptome",
+      "source": "S2"
+    },
+    {
+      "heure": "2026-11-27T14:38:00-05:00",
+      "evenement": "L'équipe de garde fait le lien avec le déploiement et décide un retour arrière.",
+      "type": "action"
+    },
+    {
+      "heure": "2026-11-27T14:49:00-05:00",
+      "evenement": "Retour arrière vers la version 4.11.",
+      "type": "action",
+      "source": "S3"
+    },
+    {
+      "heure": "2026-11-27T14:52:00-05:00",
+      "evenement": "p95 et pool JDBC revenus à la normale ; problème fermé à 15 h 02.",
+      "type": "resolution",
+      "source": "S1"
+    }
+  ],
+  "constats": [
+    {
+      "id": "C1",
+      "titre": "Temps de réponse multiplié par quatre pendant 47 minutes",
+      "severite": "elevee",
+      "description": "Le p95 de paiements-api est passé d'environ 310 ms à 1,45 s entre 14 h 05 et 14 h 52, sur tous les points d'entrée. La médiane a suivi la même courbe, ce qui indique un ralentissement général plutôt que quelques requêtes lentes.",
+      "preuves": [
+        {
+          "type": "graphique",
+          "libelle": "Temps de réponse de paiements-api",
+          "source": "S1",
+          "graphique": {
+            "unite": "ms",
+            "series": [
+              {
+                "nom": "p95",
+                "points": [
+                  [
+                    "2026-11-27T13:30:00-05:00",
+                    305
+                  ],
+                  [
+                    "2026-11-27T13:35:00-05:00",
+                    297
+                  ],
+                  [
+                    "2026-11-27T13:40:00-05:00",
+                    308
+                  ],
+                  [
+                    "2026-11-27T13:45:00-05:00",
+                    312
+                  ],
+                  [
+                    "2026-11-27T13:50:00-05:00",
+                    299
+                  ],
+                  [
+                    "2026-11-27T13:55:00-05:00",
+                    314
+                  ],
+                  [
+                    "2026-11-27T14:00:00-05:00",
+                    315
+                  ],
+                  [
+                    "2026-11-27T14:05:00-05:00",
+                    319
+                  ],
+                  [
+                    "2026-11-27T14:10:00-05:00",
+                    875
+                  ],
+                  [
+                    "2026-11-27T14:15:00-05:00",
+                    1412
+                  ],
+                  [
+                    "2026-11-27T14:20:00-05:00",
+                    1480
+                  ],
+                  [
+                    "2026-11-27T14:25:00-05:00",
+                    1476
+                  ],
+                  [
+                    "2026-11-27T14:30:00-05:00",
+                    1485
+                  ],
+                  [
+                    "2026-11-27T14:35:00-05:00",
+                    1526
+                  ],
+                  [
+                    "2026-11-27T14:40:00-05:00",
+                    1440
+                  ],
+                  [
+                    "2026-11-27T14:45:00-05:00",
+                    1409
+                  ],
+                  [
+                    "2026-11-27T14:50:00-05:00",
+                    1439
+                  ],
+                  [
+                    "2026-11-27T14:55:00-05:00",
+                    321
+                  ],
+                  [
+                    "2026-11-27T15:00:00-05:00",
+                    300
+                  ],
+                  [
+                    "2026-11-27T15:05:00-05:00",
+                    303
+                  ],
+                  [
+                    "2026-11-27T15:10:00-05:00",
+                    316
+                  ],
+                  [
+                    "2026-11-27T15:15:00-05:00",
+                    318
+                  ],
+                  [
+                    "2026-11-27T15:20:00-05:00",
+                    314
+                  ],
+                  [
+                    "2026-11-27T15:25:00-05:00",
+                    297
+                  ],
+                  [
+                    "2026-11-27T15:30:00-05:00",
+                    321
+                  ]
+                ]
+              },
+              {
+                "nom": "Médiane",
+                "points": [
+                  [
+                    "2026-11-27T13:30:00-05:00",
+                    122
+                  ],
+                  [
+                    "2026-11-27T13:35:00-05:00",
+                    113
+                  ],
+                  [
+                    "2026-11-27T13:40:00-05:00",
+                    114
+                  ],
+                  [
+                    "2026-11-27T13:45:00-05:00",
+                    128
+                  ],
+                  [
+                    "2026-11-27T13:50:00-05:00",
+                    117
+                  ],
+                  [
+                    "2026-11-27T13:55:00-05:00",
+                    121
+                  ],
+                  [
+                    "2026-11-27T14:00:00-05:00",
+                    117
+                  ],
+                  [
+                    "2026-11-27T14:05:00-05:00",
+                    116
+                  ],
+                  [
+                    "2026-11-27T14:10:00-05:00",
+                    311
+                  ],
+                  [
+                    "2026-11-27T14:15:00-05:00",
+                    482
+                  ],
+                  [
+                    "2026-11-27T14:20:00-05:00",
+                    505
+                  ],
+                  [
+                    "2026-11-27T14:25:00-05:00",
+                    530
+                  ],
+                  [
+                    "2026-11-27T14:30:00-05:00",
+                    515
+                  ],
+                  [
+                    "2026-11-27T14:35:00-05:00",
+                    500
+                  ],
+                  [
+                    "2026-11-27T14:40:00-05:00",
+                    482
+                  ],
+                  [
+                    "2026-11-27T14:45:00-05:00",
+                    499
+                  ],
+                  [
+                    "2026-11-27T14:50:00-05:00",
+                    534
+                  ],
+                  [
+                    "2026-11-27T14:55:00-05:00",
+                    119
+                  ],
+                  [
+                    "2026-11-27T15:00:00-05:00",
+                    116
+                  ],
+                  [
+                    "2026-11-27T15:05:00-05:00",
+                    119
+                  ],
+                  [
+                    "2026-11-27T15:10:00-05:00",
+                    122
+                  ],
+                  [
+                    "2026-11-27T15:15:00-05:00",
+                    125
+                  ],
+                  [
+                    "2026-11-27T15:20:00-05:00",
+                    113
+                  ],
+                  [
+                    "2026-11-27T15:25:00-05:00",
+                    114
+                  ],
+                  [
+                    "2026-11-27T15:30:00-05:00",
+                    114
+                  ]
+                ]
+              }
+            ],
+            "seuil": {
+              "valeur": 800,
+              "libelle": "SLO 800 ms"
+            },
+            "surlignage": {
+              "debut": "2026-11-27T14:05:00-05:00",
+              "fin": "2026-11-27T14:52:00-05:00",
+              "libelle": "Incident"
+            },
+            "reperes": [
+              {
+                "heure": "2026-11-27T13:58:00-05:00",
+                "libelle": "Déploiement 4.12"
+              },
+              {
+                "heure": "2026-11-27T14:49:00-05:00",
+                "libelle": "Retour arrière"
+              }
+            ]
+          }
+        },
+        {
+          "type": "requete",
+          "libelle": "Requête du p95",
+          "source": "S1",
+          "langageRequete": "DQL",
+          "requete": "timeseries p95 = percentile(dt.service.request.response_time, 95),\n  by: {dt.entity.service}, interval: 5m,\n  from: \"2026-11-27T13:30:00-05:00\", to: \"2026-11-27T15:30:00-05:00\"\n| filter dt.entity.service == \"SERVICE-PAIEMENTS-API\"",
+          "lien": "https://dynatrace.example.com/ui/problems/P-2611-0412"
+        }
+      ]
+    },
+    {
+      "id": "C2",
+      "titre": "Pool de connexions JDBC saturé (50/50)",
+      "severite": "elevee",
+      "description": "Le pool HikariCP est resté à sa limite de 50 connexions actives de 14 h 00 à 14 h 50, avec des requêtes en attente. La base de données elle-même n'était pas surchargée (CPU à 22 %, aucune requête lente) : les connexions étaient occupées sans travailler.",
+      "preuves": [
+        {
+          "type": "graphique",
+          "libelle": "Connexions JDBC actives (paiements-api)",
+          "source": "S1",
+          "graphique": {
+            "unite": "connexions",
+            "series": [
+              {
+                "nom": "Actives",
+                "points": [
+                  [
+                    "2026-11-27T13:30:00-05:00",
+                    18
+                  ],
+                  [
+                    "2026-11-27T13:35:00-05:00",
+                    15
+                  ],
+                  [
+                    "2026-11-27T13:40:00-05:00",
+                    19
+                  ],
+                  [
+                    "2026-11-27T13:45:00-05:00",
+                    21
+                  ],
+                  [
+                    "2026-11-27T13:50:00-05:00",
+                    15
+                  ],
+                  [
+                    "2026-11-27T13:55:00-05:00",
+                    14
+                  ],
+                  [
+                    "2026-11-27T14:00:00-05:00",
+                    18
+                  ],
+                  [
+                    "2026-11-27T14:05:00-05:00",
+                    18
+                  ],
+                  [
+                    "2026-11-27T14:10:00-05:00",
+                    50
+                  ],
+                  [
+                    "2026-11-27T14:15:00-05:00",
+                    50
+                  ],
+                  [
+                    "2026-11-27T14:20:00-05:00",
+                    50
+                  ],
+                  [
+                    "2026-11-27T14:25:00-05:00",
+                    50
+                  ],
+                  [
+                    "2026-11-27T14:30:00-05:00",
+                    50
+                  ],
+                  [
+                    "2026-11-27T14:35:00-05:00",
+                    50
+                  ],
+                  [
+                    "2026-11-27T14:40:00-05:00",
+                    50
+                  ],
+                  [
+                    "2026-11-27T14:45:00-05:00",
+                    50
+                  ],
+                  [
+                    "2026-11-27T14:50:00-05:00",
+                    50
+                  ],
+                  [
+                    "2026-11-27T14:55:00-05:00",
+                    21
+                  ],
+                  [
+                    "2026-11-27T15:00:00-05:00",
+                    18
+                  ],
+                  [
+                    "2026-11-27T15:05:00-05:00",
+                    19
+                  ],
+                  [
+                    "2026-11-27T15:10:00-05:00",
+                    14
+                  ],
+                  [
+                    "2026-11-27T15:15:00-05:00",
+                    17
+                  ],
+                  [
+                    "2026-11-27T15:20:00-05:00",
+                    15
+                  ],
+                  [
+                    "2026-11-27T15:25:00-05:00",
+                    17
+                  ],
+                  [
+                    "2026-11-27T15:30:00-05:00",
+                    17
+                  ]
+                ]
+              }
+            ],
+            "seuil": {
+              "valeur": 50,
+              "libelle": "Taille max. du pool"
+            },
+            "surlignage": {
+              "debut": "2026-11-27T14:05:00-05:00",
+              "fin": "2026-11-27T14:52:00-05:00",
+              "libelle": "Incident"
+            }
+          }
+        },
+        {
+          "type": "mesure",
+          "libelle": "CPU de paiements-db pendant l'incident (moyenne)",
+          "source": "S1",
+          "valeur": "22 % (normal : 18 %)"
+        }
+      ]
+    },
+    {
+      "id": "C3",
+      "titre": "Délais d'attente pour obtenir une connexion",
+      "severite": "moyenne",
+      "description": "Les journaux montrent 410 erreurs de délai d'attente HikariCP pendant l'incident, et aucune avant le déploiement. Les traces associées montrent un appel HTTP au service de détection de fraude fait pendant qu'une transaction de base de données est ouverte.",
+      "preuves": [
+        {
+          "type": "requete",
+          "libelle": "Comptage des délais d'attente",
+          "source": "S2",
+          "langageRequete": "SPL",
+          "requete": "index=app_paiements sourcetype=springboot \"Connection is not available\"\nearliest=\"11/27/2026:13:30:00\" latest=\"11/27/2026:15:30:00\"\n| timechart span=5m count"
+        },
+        {
+          "type": "extrait-journal",
+          "libelle": "Extrait des journaux (masqué)",
+          "source": "S2",
+          "extrait": "2026-11-27 14:14:07.812 ERROR [paiements-api,6f1c…] o.h.e.j.s.SqlExceptionHelper : HikariPool-1 - Connection is not available, request timed out after 30000ms.\n2026-11-27 14:14:07.815 WARN  [paiements-api,6f1c…] c.e.p.PaiementService : Échec du paiement client-***42 : délai d'attente base de données\n2026-11-27 14:14:08.020 INFO  [paiements-api,9a02…] c.e.p.FraudeClient : Appel fraude-api /v2/evaluer (transaction ouverte) durée=2840ms"
+        }
+      ]
+    }
+  ],
+  "sections": [
+    {
+      "id": "calcul-saturation",
+      "titre": "Pourquoi exactement 50 connexions ?",
+      "blocs": [
+        {
+          "type": "texte",
+          "texte": "Le nombre de connexions occupées en même temps est à peu près le débit multiplié par la durée pendant laquelle chaque requête garde sa connexion. La version 4.12 a allongé cette durée, pas le débit."
+        },
+        {
+          "type": "tableau",
+          "colonnes": [
+            "Version",
+            "Paiements / s",
+            "Durée d'occupation d'une connexion",
+            "Connexions nécessaires"
+          ],
+          "lignes": [
+            [
+              "4.11",
+              "17",
+              "≈ 0,15 s",
+              "≈ 3"
+            ],
+            [
+              "4.12",
+              "17",
+              "≈ 3,0 s (appel fraude-api inclus)",
+              "≈ 51 (pool : 50)"
+            ]
+          ]
+        },
+        {
+          "type": "encadre",
+          "ton": "attention",
+          "texte": "Augmenter la taille du pool ne ferait que repousser le problème : un pic de trafic ou un ralentissement de fraude-api saturerait à nouveau le pool, et la base de données recevrait plus de connexions inactives."
+        }
+      ]
+    }
+  ],
+  "causeRacine": {
+    "hypothese": "La version 4.12 appelle le service de détection de fraude à l'intérieur d'une transaction de base de données, ce qui garde chaque connexion occupée environ 3 secondes et épuise le pool.",
+    "confiance": "elevee",
+    "raisonnement": "Le ralentissement commence 7 minutes après le déploiement 4.12 (C1) et s'arrête 3 minutes après le retour arrière. Pendant ce temps, le pool est saturé alors que la base de données est peu chargée (C2) : les connexions sont réservées mais inactives. Les traces montrent l'appel à fraude-api pendant la transaction, absent en 4.11 (C3). Le calcul de saturation donne environ 51 connexions nécessaires pour un pool de 50.",
+    "constatsAppui": [
+      "C1",
+      "C2",
+      "C3"
+    ],
+    "alternatives": [
+      {
+        "hypothese": "Surcharge de la base de données",
+        "evaluation": "Écartée : CPU à 22 %, aucune requête lente, aucun verrou détecté."
+      },
+      {
+        "hypothese": "Lenteur du service de détection de fraude",
+        "evaluation": "Peu probable : sa durée de réponse (≈ 2,8 s) est la même avant le déploiement ; c'est son appel pendant une transaction qui est nouveau."
+      }
+    ]
+  },
+  "recommandations": [
+    {
+      "id": "R1",
+      "action": "Corriger 4.12 pour faire l'appel à fraude-api avant d'ouvrir la transaction, puis redéployer.",
+      "priorite": "court-terme",
+      "responsable": "Équipe Paiements",
+      "justification": "Élimine la cause sans augmenter le pool.",
+      "constatsLies": [
+        "C2",
+        "C3"
+      ]
+    },
+    {
+      "id": "R2",
+      "action": "Ajouter une alerte Dynatrace sur l'utilisation du pool JDBC au-dessus de 80 % pendant 5 minutes.",
+      "priorite": "immediate",
+      "justification": "Le pool était saturé 6 minutes avant la détection du problème.",
+      "constatsLies": [
+        "C2"
+      ]
+    },
+    {
+      "id": "R3",
+      "action": "Ajouter un test de charge sur le parcours de paiement au pipeline de livraison.",
+      "priorite": "long-terme",
+      "justification": "Le problème n'apparaît qu'avec le volume de production."
+    }
+  ],
+  "limites": [
+    "Les traces sont échantillonnées à 10 % : les durées d'appel à fraude-api sont estimées.",
+    "Le nombre de clients touchés est déduit des journaux ; il n'a pas été rapproché avec le système de règlement.",
+    "L'agent n'a pas eu accès au code source de la version 4.12 : l'hypothèse se fonde sur les traces, pas sur une revue du code."
+  ],
+  "questionsOuvertes": [
+    "Le correctif de la version 4.12 sera-t-il testé en charge avant le redéploiement ?"
+  ]
+}

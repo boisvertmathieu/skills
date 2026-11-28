@@ -8,15 +8,15 @@
   --accent: #1f4e79;
   --code-bg: #f3f4f6;
 
-  --sev-critical: #a1251b;
-  --sev-high: #c4520c;
-  --sev-medium: #a87000;
-  --sev-low: #2f6f9f;
+  --sev-critique: #a1251b;
+  --sev-elevee: #c4520c;
+  --sev-moyenne: #a87000;
+  --sev-faible: #2f6f9f;
   --sev-info: #5f6b76;
   --ok: #2e7d32;
 }
 
-/* Les règles @page (format, en-tête, pied de page) sont générées par render_report.py. */
+/* Les règles @page (format, en-tête, pied de page) sont générées par generer_rapport.py. */
 
 * { box-sizing: border-box; }
 html { font-family: "Inter", "Segoe UI", "Helvetica Neue", Arial, "DejaVu Sans", sans-serif; font-size: 9.5pt; line-height: 1.45; color: var(--ink); }
@@ -43,10 +43,10 @@ li { margin-bottom: 2pt; }
 /* Badges : toujours un libellé texte, jamais la couleur seule */
 .badge { display: inline-block; padding: 1.5pt 6pt; border-radius: 3pt; font-size: 7.5pt; font-weight: 700; letter-spacing: .04em; text-transform: uppercase; color: #fff; background: var(--sev-info); white-space: nowrap; }
 .badge.outline { background: transparent; color: var(--ink-2); border: .75pt solid var(--ink-3); }
-.sev-critical { background: var(--sev-critical); }
-.sev-high { background: var(--sev-high); }
-.sev-medium { background: var(--sev-medium); }
-.sev-low { background: var(--sev-low); }
+.sev-critique { background: var(--sev-critique); }
+.sev-elevee { background: var(--sev-elevee); }
+.sev-moyenne { background: var(--sev-moyenne); }
+.sev-faible { background: var(--sev-faible); }
 .sev-info { background: var(--sev-info); }
 
 /* Résumé */
@@ -62,19 +62,21 @@ li { margin-bottom: 2pt; }
 .tile .label { font-size: 7.5pt; color: var(--ink-2); text-transform: uppercase; letter-spacing: .04em; }
 .tile .value { font-size: 15pt; font-weight: 700; margin: 1pt 0; }
 .tile .baseline { font-size: 7.5pt; color: var(--ink-2); }
-.trend-bad { color: var(--sev-critical); }
+.trend-bad { color: var(--sev-critique); }
 .trend-good { color: var(--ok); }
 
 /* Tableaux */
 table { width: 100%; border-collapse: collapse; margin: 4pt 0 8pt; font-size: 8.5pt; }
 th { text-align: left; font-weight: 600; color: var(--ink-2); font-size: 7.5pt; text-transform: uppercase; letter-spacing: .04em; border-bottom: 1pt solid var(--ink-3); padding: 3pt 5pt; }
 td { border-bottom: .5pt solid var(--rule); padding: 4pt 5pt; vertical-align: top; }
+thead { display: table-header-group; }
 tr { break-inside: avoid; }
+thead tr { break-after: avoid; }
 table.kv th { width: 26%; text-transform: none; letter-spacing: 0; font-size: 8.5pt; border-bottom: .5pt solid var(--rule); vertical-align: top; }
 td.nowrap, th.nowrap { white-space: nowrap; }
 .tl-type { font-size: 7pt; font-weight: 700; text-transform: uppercase; letter-spacing: .04em; color: var(--ink-2); }
-.tl-change .tl-type { color: var(--accent); }
-.tl-detection .tl-type, .tl-symptom .tl-type { color: var(--sev-high); }
+.tl-changement .tl-type { color: var(--accent); }
+.tl-detection .tl-type, .tl-symptome .tl-type { color: var(--sev-elevee); }
 .tl-resolution .tl-type { color: var(--ok); }
 
 /* Constats */
@@ -96,6 +98,23 @@ pre { background: var(--code-bg); border-radius: 3pt; padding: 5pt 7pt; margin: 
 /* Cause racine */
 .rootcause { background: var(--panel); padding: 9pt 11pt; border-radius: 4pt; break-inside: avoid; }
 .rootcause .hypothesis { font-size: 10.5pt; font-weight: 600; margin-bottom: 4pt; }
+
+/* Concepts clés */
+.concepts { display: flex; flex-wrap: wrap; gap: 6pt; margin-bottom: 4pt; }
+.concept { flex: 1 1 45%; border: .75pt solid var(--rule); border-radius: 4pt; padding: 6pt 8pt; break-inside: avoid; }
+.concept .term { font-weight: 700; color: var(--accent); margin-bottom: 2pt; }
+.concept .why { margin-top: 3pt; font-size: 8.5pt; color: var(--ink-2); }
+
+/* Sections personnalisées */
+.block { margin-bottom: 8pt; break-inside: avoid; }
+.block .ev-label { font-size: 8pt; font-weight: 600; color: var(--ink-2); margin-bottom: 2pt; }
+.block .ev-label .src { font-weight: 400; color: var(--ink-3); }
+.block-title { margin-top: 4pt; }
+.callout { border-left: 3pt solid var(--sev-faible); background: var(--panel); padding: 6pt 9pt; border-radius: 0 3pt 3pt 0; }
+.callout-title { font-weight: 700; margin-bottom: 2pt; }
+.callout p:last-child { margin-bottom: 0; }
+.callout-attention { border-left-color: var(--sev-moyenne); }
+.callout-critique { border-left-color: var(--sev-critique); }
 
 /* Mention IA */
 .ai-note { margin-top: 14pt; padding: 7pt 9pt; border: .75pt dashed var(--ink-3); border-radius: 4pt; font-size: 7.5pt; color: var(--ink-2); break-inside: avoid; }

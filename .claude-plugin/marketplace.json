@@ -18,12 +18,12 @@
       ]
     },
     {
-      "name": "observability-report-pdf",
-      "description": "Produit un rapport d'observation structuré en PDF (et une carte Teams optionnelle) à partir d'une investigation sur des plateformes de surveillance comme Dynatrace ou Splunk, lisible par un gestionnaire.",
+      "name": "rapport-observation-pdf",
+      "description": "Produit un rapport d'observation structuré en PDF (et une carte Teams facultative) à partir d'une investigation sur des plateformes de surveillance comme Dynatrace ou Splunk ; la structure s'adapte à la situation et à ses concepts clés.",
       "source": "./",
       "strict": false,
       "skills": [
-        "./skills/observability-report-pdf"
+        "./skills/rapport-observation-pdf"
       ]
     }
   ]

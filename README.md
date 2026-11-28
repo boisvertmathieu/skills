@@ -7,7 +7,7 @@ Collection personnelle de skills pour agents IA. Les skills suivent le format ou
 | Skill | Description |
 |---|---|
 | [`qa-test-cases`](skills/qa-test-cases/SKILL.md) | Analyse les modifications courantes d'un dépôt git et extrait, comme un analyste QA, tous les cas de tests pertinents dans un JSON structuré et validé, prêt à être transformé en collection Postman ou en scénarios Gherkin. |
-| [`observability-report-pdf`](skills/observability-report-pdf/SKILL.md) | Transforme le résultat d'une investigation sur des plateformes de surveillance (Dynatrace, Splunk…) en rapport d'observation PDF structuré, lisible par un gestionnaire et partageable dans Teams, avec masquage des données sensibles et carte adaptative Teams optionnelle. |
+| [`rapport-observation-pdf`](skills/rapport-observation-pdf/SKILL.md) | Transforme le résultat d'une investigation sur des plateformes de surveillance (Dynatrace, Splunk…) en rapport d'observation PDF lisible par un gestionnaire et partageable dans Teams. La structure s'adapte à la situation (plan, concepts clés, sections personnalisées) ; masquage des données sensibles et carte adaptative Teams facultative. |
 
 ## Installation
 
@@ -59,22 +59,27 @@ La correspondance JSON → Postman / Gherkin est documentée dans [`references/c
 
 Prérequis des scripts : `git`, `bash`, `python3` (bibliothèque standard uniquement).
 
-## Utilisation de `observability-report-pdf`
+## Utilisation de `rapport-observation-pdf`
 
 À la fin d'une investigation, demandez à votre agent par exemple :
 
 - « Fais-moi un rapport PDF de cette investigation »
 - « Produis le rapport d'incident pour le gestionnaire, avec la carte Teams »
+- « Fais le bilan de capacité de la grappe en PDF, avec une projection pour le pic des Fêtes »
 
-L'agent rédige une source JSON (schéma : [`references/report-schema.json`](skills/observability-report-pdf/references/report-schema.json), guide : [`references/writing-guide.md`](skills/observability-report-pdf/references/writing-guide.md)), la valide, masque les données sensibles, puis génère le PDF. Exemple complet : [`examples/example-report.json`](skills/observability-report-pdf/examples/example-report.json) → [`examples/example-report.pdf`](skills/observability-report-pdf/examples/example-report.pdf).
+L'agent conçoit d'abord la structure selon la situation : type de rapport, concepts clés à expliquer, sections personnalisées (calcul, comparaison, projection…) et ordre des sections. Il rédige ensuite une source JSON (schéma : [`references/schema-rapport.json`](skills/rapport-observation-pdf/references/schema-rapport.json), guide : [`references/guide-redaction.md`](skills/rapport-observation-pdf/references/guide-redaction.md)), la valide, masque les données sensibles et génère le PDF.
+
+Deux exemples de structures différentes :
+- incident : [`exemple-incident.json`](skills/rapport-observation-pdf/examples/exemple-incident.json) → [`exemple-incident.pdf`](skills/rapport-observation-pdf/examples/exemple-incident.pdf) ;
+- analyse de capacité : [`exemple-capacite.json`](skills/rapport-observation-pdf/examples/exemple-capacite.json) → [`exemple-capacite.pdf`](skills/rapport-observation-pdf/examples/exemple-capacite.pdf).
 
 ```bash
-python3 skills/observability-report-pdf/scripts/validate_report.py rapport.json [--redact rapport.json]
-python3 skills/observability-report-pdf/scripts/render_report.py rapport.json -o rapport.pdf \
-  [--teams-card carte.json --report-url <URL du PDF>]
+python3 skills/rapport-observation-pdf/scripts/valider_rapport.py rapport.json [--masquer rapport.json]
+python3 skills/rapport-observation-pdf/scripts/generer_rapport.py rapport.json -o rapport.pdf \
+  [--carte-teams carte.json --url-rapport <URL du PDF>]
 ```
 
-Prérequis : `python3` ; pour le PDF, WeasyPrint (`pip install weasyprint`) ou Chrome/Chromium/Edge, ou wkhtmltopdf. Sans moteur PDF, `--html-only` produit un HTML autonome imprimable depuis un navigateur.
+Prérequis : `python3` ; pour le PDF, WeasyPrint (`pip install weasyprint`), Chrome, Chromium ou Edge, ou wkhtmltopdf. Sans moteur PDF, `--html-seulement` produit un HTML autonome imprimable depuis un navigateur.
 
 ## Structure du dépôt
 
