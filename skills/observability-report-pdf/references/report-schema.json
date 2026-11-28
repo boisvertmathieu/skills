@@ -1,0 +1,319 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/boisvertmathieu/skills/observability-report-pdf/report-schema.json",
+  "title": "Rapport d'observation produit par un agent d'investigation",
+  "description": "Source structurée du rapport PDF. Clés et énumérations en anglais ; textes libres dans la langue indiquée par `report.language`. Les dates sont en ISO 8601 avec fuseau (ex. 2026-11-27T14:05:00-05:00).",
+  "type": "object",
+  "required": ["schemaVersion", "report", "scope", "summary", "findings", "recommendations", "limitations"],
+  "additionalProperties": false,
+  "properties": {
+    "schemaVersion": { "const": "1.0" },
+
+    "report": {
+      "type": "object",
+      "required": ["id", "title", "type", "status", "generatedAt", "language", "author", "classification"],
+      "additionalProperties": false,
+      "properties": {
+        "id": { "type": "string", "description": "Identifiant stable, ex. OBS-2026-11-27-001." },
+        "title": { "type": "string", "maxLength": 120 },
+        "type": { "enum": ["incident", "investigation", "health-check", "performance", "capacity", "change-validation"] },
+        "status": { "enum": ["draft", "final"], "description": "draft tant qu'aucun humain n'a validé le rapport." },
+        "generatedAt": { "type": "string" },
+        "language": { "type": "string", "description": "Code de langue (fr, en…)." },
+        "author": {
+          "type": "object",
+          "required": ["agent"],
+          "additionalProperties": false,
+          "properties": {
+            "agent": { "type": "string", "description": "Nom de l'agent qui a produit le rapport." },
+            "agentVersion": { "type": "string" },
+            "model": { "type": "string" },
+            "requestedBy": { "type": "string", "description": "Personne ou équipe qui a demandé l'investigation." }
+          }
+        },
+        "reviewedBy": {
+          "type": "object",
+          "required": ["name", "date"],
+          "additionalProperties": false,
+          "properties": {
+            "name": { "type": "string" },
+            "date": { "type": "string" }
+          }
+        },
+        "classification": { "enum": ["public", "internal", "confidential", "restricted"] },
+        "relatedTickets": { "type": "array", "items": { "type": "string" } }
+      }
+    },
+
+    "scope": {
+      "type": "object",
+      "required": ["question", "services", "timeWindow", "sources"],
+      "additionalProperties": false,
+      "properties": {
+        "question": { "type": "string", "description": "La question ou la demande à l'origine de l'investigation, en une phrase." },
+        "services": { "type": "array", "minItems": 1, "items": { "type": "string" } },
+        "environments": { "type": "array", "items": { "type": "string" } },
+        "timeWindow": {
+          "type": "object",
+          "required": ["start", "end"],
+          "additionalProperties": false,
+          "properties": {
+            "start": { "type": "string" },
+            "end": { "type": "string" },
+            "timezone": { "type": "string", "description": "Fuseau d'affichage, ex. America/Toronto." }
+          }
+        },
+        "sources": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "required": ["id", "platform", "description"],
+            "additionalProperties": false,
+            "properties": {
+              "id": { "type": "string", "description": "Ex. S1, S2. Référencé par les preuves." },
+              "platform": { "type": "string", "description": "Ex. Dynatrace, Splunk, Grafana, Prometheus, OpenShift." },
+              "kind": { "enum": ["metrics", "logs", "traces", "events", "problems", "topology", "changes", "other"] },
+              "description": { "type": "string" },
+              "link": { "type": "string" }
+            }
+          }
+        }
+      }
+    },
+
+    "summary": {
+      "type": "object",
+      "required": ["headline", "severity", "status", "confidence", "keyPoints"],
+      "additionalProperties": false,
+      "properties": {
+        "headline": { "type": "string", "maxLength": 280, "description": "Une ou deux phrases : quoi, impact, cause probable." },
+        "severity": { "enum": ["critical", "high", "medium", "low", "info"] },
+        "status": { "enum": ["ongoing", "mitigated", "resolved", "monitoring", "no-issue", "unknown"] },
+        "confidence": { "enum": ["high", "medium", "low"], "description": "Confiance globale dans les conclusions." },
+        "keyPoints": { "type": "array", "minItems": 1, "maxItems": 5, "items": { "type": "string", "maxLength": 200 } }
+      }
+    },
+
+    "impact": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "business": { "type": "string", "description": "Impact d'affaires en langage non technique." },
+        "duration": { "type": "string", "description": "Ex. 47 min." },
+        "metrics": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["label", "value"],
+            "additionalProperties": false,
+            "properties": {
+              "label": { "type": "string" },
+              "value": { "type": "string" },
+              "baseline": { "type": "string", "description": "Valeur normale pour comparaison." },
+              "trend": { "enum": ["up-bad", "up-good", "down-bad", "down-good", "flat"] }
+            }
+          }
+        },
+        "slos": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["name", "target", "actual", "breached"],
+            "additionalProperties": false,
+            "properties": {
+              "name": { "type": "string" },
+              "target": { "type": "string" },
+              "actual": { "type": "string" },
+              "breached": { "type": "boolean" }
+            }
+          }
+        }
+      }
+    },
+
+    "timeline": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["time", "event", "type"],
+        "additionalProperties": false,
+        "properties": {
+          "time": { "type": "string" },
+          "event": { "type": "string" },
+          "type": { "enum": ["change", "detection", "symptom", "observation", "action", "resolution"] },
+          "sourceId": { "type": "string" }
+        }
+      }
+    },
+
+    "findings": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "required": ["id", "title", "description", "severity", "evidence"],
+        "additionalProperties": false,
+        "properties": {
+          "id": { "type": "string", "description": "Ex. F1, F2." },
+          "title": { "type": "string", "maxLength": 120 },
+          "description": { "type": "string" },
+          "severity": { "enum": ["critical", "high", "medium", "low", "info"] },
+          "evidence": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+              "type": "object",
+              "required": ["type", "label"],
+              "additionalProperties": false,
+              "properties": {
+                "type": { "enum": ["query", "chart", "metric", "log-excerpt", "trace", "link", "image"] },
+                "label": { "type": "string" },
+                "sourceId": { "type": "string" },
+                "queryLanguage": { "type": "string", "description": "Ex. DQL, SPL, PromQL." },
+                "query": { "type": "string", "description": "Requête exacte, reproductible." },
+                "excerpt": { "type": "string", "description": "Extrait de logs/traces (masqué). 30 lignes max." },
+                "value": { "type": "string", "description": "Pour type=metric." },
+                "link": { "type": "string", "description": "Lien profond vers la plateforme." },
+                "image": { "type": "string", "description": "Chemin d'une image (PNG/JPG/SVG) relatif au fichier JSON." },
+                "chart": { "$ref": "#/$defs/chart" }
+              }
+            }
+          }
+        }
+      }
+    },
+
+    "rootCause": {
+      "type": "object",
+      "required": ["hypothesis", "confidence", "reasoning"],
+      "additionalProperties": false,
+      "properties": {
+        "hypothesis": { "type": "string" },
+        "confidence": { "enum": ["high", "medium", "low"] },
+        "reasoning": { "type": "string", "description": "Chaîne de raisonnement qui relie les constats à l'hypothèse." },
+        "supportingFindings": { "type": "array", "items": { "type": "string" } },
+        "alternatives": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["hypothesis", "assessment"],
+            "additionalProperties": false,
+            "properties": {
+              "hypothesis": { "type": "string" },
+              "assessment": { "type": "string", "description": "Pourquoi elle est écartée ou moins probable." }
+            }
+          }
+        }
+      }
+    },
+
+    "recommendations": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id", "action", "priority"],
+        "additionalProperties": false,
+        "properties": {
+          "id": { "type": "string", "description": "Ex. R1, R2." },
+          "action": { "type": "string" },
+          "priority": { "enum": ["immediate", "short-term", "long-term"] },
+          "owner": { "type": "string" },
+          "rationale": { "type": "string" },
+          "relatedFindings": { "type": "array", "items": { "type": "string" } }
+        }
+      }
+    },
+
+    "limitations": {
+      "type": "array",
+      "minItems": 1,
+      "items": { "type": "string" },
+      "description": "Ce que l'agent n'a pas pu vérifier, données manquantes, accès refusés, hypothèses."
+    },
+
+    "openQuestions": { "type": "array", "items": { "type": "string" } },
+
+    "glossary": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["term", "definition"],
+        "additionalProperties": false,
+        "properties": {
+          "term": { "type": "string" },
+          "definition": { "type": "string" }
+        }
+      }
+    }
+  },
+
+  "$defs": {
+    "chart": {
+      "type": "object",
+      "required": ["unit", "series"],
+      "additionalProperties": false,
+      "description": "Série temporelle dessinée en SVG par le script de rendu (aucune capture d'écran requise).",
+      "properties": {
+        "unit": { "type": "string", "description": "Ex. ms, %, req/min." },
+        "series": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 4,
+          "items": {
+            "type": "object",
+            "required": ["name", "points"],
+            "additionalProperties": false,
+            "properties": {
+              "name": { "type": "string" },
+              "points": {
+                "type": "array",
+                "minItems": 2,
+                "maxItems": 500,
+                "items": {
+                  "type": "array",
+                  "prefixItems": [{ "type": "string" }, { "type": "number" }],
+                  "minItems": 2,
+                  "maxItems": 2
+                }
+              }
+            }
+          }
+        },
+        "threshold": {
+          "type": "object",
+          "required": ["value"],
+          "additionalProperties": false,
+          "properties": {
+            "value": { "type": "number" },
+            "label": { "type": "string" }
+          }
+        },
+        "highlight": {
+          "type": "object",
+          "required": ["start", "end"],
+          "additionalProperties": false,
+          "description": "Fenêtre à surligner (ex. période d'incident).",
+          "properties": {
+            "start": { "type": "string" },
+            "end": { "type": "string" },
+            "label": { "type": "string" }
+          }
+        },
+        "markers": {
+          "type": "array",
+          "maxItems": 5,
+          "items": {
+            "type": "object",
+            "required": ["time", "label"],
+            "additionalProperties": false,
+            "properties": {
+              "time": { "type": "string" },
+              "label": { "type": "string" }
+            }
+          }
+        }
+      }
+    }
+  }
+}

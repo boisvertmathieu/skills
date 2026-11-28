@@ -13,7 +13,18 @@
       "description": "Analyse les modifications courantes d'un dépôt git et extrait, comme un analyste QA, des cas de tests structurés (JSON) réutilisables pour générer une collection Postman ou des scénarios Gherkin.",
       "source": "./",
       "strict": false,
-      "skills": ["./skills/qa-test-cases"]
+      "skills": [
+        "./skills/qa-test-cases"
+      ]
+    },
+    {
+      "name": "observability-report-pdf",
+      "description": "Produit un rapport d'observation structuré en PDF (et une carte Teams optionnelle) à partir d'une investigation sur des plateformes de surveillance comme Dynatrace ou Splunk, lisible par un gestionnaire.",
+      "source": "./",
+      "strict": false,
+      "skills": [
+        "./skills/observability-report-pdf"
+      ]
     }
   ]
 }

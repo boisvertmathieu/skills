@@ -7,6 +7,7 @@ Collection personnelle de skills pour agents IA. Les skills suivent le format ou
 | Skill | Description |
 |---|---|
 | [`qa-test-cases`](skills/qa-test-cases/SKILL.md) | Analyse les modifications courantes d'un dépôt git et extrait, comme un analyste QA, tous les cas de tests pertinents dans un JSON structuré et validé, prêt à être transformé en collection Postman ou en scénarios Gherkin. |
+| [`observability-report-pdf`](skills/observability-report-pdf/SKILL.md) | Transforme le résultat d'une investigation sur des plateformes de surveillance (Dynatrace, Splunk…) en rapport d'observation PDF structuré, lisible par un gestionnaire et partageable dans Teams, avec masquage des données sensibles et carte adaptative Teams optionnelle. |
 
 ## Installation
 
@@ -58,6 +59,23 @@ La correspondance JSON → Postman / Gherkin est documentée dans [`references/c
 
 Prérequis des scripts : `git`, `bash`, `python3` (bibliothèque standard uniquement).
 
+## Utilisation de `observability-report-pdf`
+
+À la fin d'une investigation, demandez à votre agent par exemple :
+
+- « Fais-moi un rapport PDF de cette investigation »
+- « Produis le rapport d'incident pour le gestionnaire, avec la carte Teams »
+
+L'agent rédige une source JSON (schéma : [`references/report-schema.json`](skills/observability-report-pdf/references/report-schema.json), guide : [`references/writing-guide.md`](skills/observability-report-pdf/references/writing-guide.md)), la valide, masque les données sensibles, puis génère le PDF. Exemple complet : [`examples/example-report.json`](skills/observability-report-pdf/examples/example-report.json) → [`examples/example-report.pdf`](skills/observability-report-pdf/examples/example-report.pdf).
+
+```bash
+python3 skills/observability-report-pdf/scripts/validate_report.py rapport.json [--redact rapport.json]
+python3 skills/observability-report-pdf/scripts/render_report.py rapport.json -o rapport.pdf \
+  [--teams-card carte.json --report-url <URL du PDF>]
+```
+
+Prérequis : `python3` ; pour le PDF, WeasyPrint (`pip install weasyprint`) ou Chrome/Chromium/Edge, ou wkhtmltopdf. Sans moteur PDF, `--html-only` produit un HTML autonome imprimable depuis un navigateur.
+
 ## Structure du dépôt
 
 ```
@@ -66,6 +84,7 @@ skills/
     SKILL.md                      # frontmatter (name, description) + instructions
     references/                   # documentation chargée à la demande
     scripts/                      # scripts exécutables utilisés par le skill
+    assets/                       # gabarits et feuilles de style
     examples/                     # exemples de sortie
 .claude-plugin/marketplace.json   # optionnel : intégration plugin Claude Code
 ```

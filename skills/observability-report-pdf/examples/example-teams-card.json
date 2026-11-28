@@ -1,0 +1,98 @@
+{
+  "type": "message",
+  "attachments": [
+    {
+      "contentType": "application/vnd.microsoft.card.adaptive",
+      "content": {
+        "$schema": "http://adaptivecards.io/schemas/adaptive-card.json",
+        "type": "AdaptiveCard",
+        "version": "1.5",
+        "msteams": {
+          "width": "Full"
+        },
+        "body": [
+          {
+            "type": "TextBlock",
+            "text": "Rapport d'observation · OBS-2026-11-27-001",
+            "size": "Small",
+            "isSubtle": true,
+            "wrap": true
+          },
+          {
+            "type": "TextBlock",
+            "text": "Dégradation du temps de réponse du service de paiements",
+            "size": "Large",
+            "weight": "Bolder",
+            "wrap": true
+          },
+          {
+            "type": "TextBlock",
+            "text": "**Sévérité : Élevée** · Résolu · Brouillon",
+            "color": "Attention",
+            "wrap": true,
+            "spacing": "Small"
+          },
+          {
+            "type": "TextBlock",
+            "text": "Le temps de réponse (p95) du service de paiements a quadruplé de 14 h 05 à 14 h 52 : le pool de connexions à la base de données était saturé après le déploiement 4.12. Le retour arrière a tout rétabli ; aucune transaction perdue.",
+            "wrap": true
+          },
+          {
+            "type": "TextBlock",
+            "text": "- p95 passé de 310 ms à 1,45 s pendant 47 minutes\n- Taux d'erreurs HTTP 5xx monté à 3,8 % (normal : 0,2 %), surtout des délais d'attente\n- Pool JDBC à 50/50 connexions pendant tout l'incident\n- Cause probable : la version 4.12 garde une connexion ouverte pendant un appel externe\n- Retour arrière à 14 h 49 ; service normal depuis 14 h 52",
+            "wrap": true
+          },
+          {
+            "type": "FactSet",
+            "facts": [
+              {
+                "title": "Services",
+                "value": "paiements-api, paiements-db (PostgreSQL)"
+              },
+              {
+                "title": "Durée",
+                "value": "47 min"
+              },
+              {
+                "title": "Fenêtre",
+                "value": "27 nov. 2026, 13 h 30 → 15 h 30 (EST)"
+              },
+              {
+                "title": "Confiance",
+                "value": "élevée"
+              },
+              {
+                "title": "Cause probable",
+                "value": "La version 4.12 appelle le service de détection de fraude à l'intérieur d'une transaction de base de données, ce qui garde chaque connexion occupée environ 3 secondes et épuise le pool."
+              }
+            ]
+          },
+          {
+            "type": "TextBlock",
+            "text": "Produit par enqueteur-obs · Non validé par un humain",
+            "size": "Small",
+            "isSubtle": true,
+            "wrap": true
+          }
+        ],
+        "actions": [
+          {
+            "type": "Action.OpenUrl",
+            "title": "Ouvrir le rapport",
+            "url": "https://example.sharepoint.com/sites/stabilite/Documents/OBS-2026-11-27-001.pdf"
+          },
+          {
+            "type": "Action.OpenUrl",
+            "title": "Dynatrace",
+            "url": "https://dynatrace.example.com/ui/problems/P-2611-0412"
+          },
+          {
+            "type": "Action.OpenUrl",
+            "title": "Splunk",
+            "url": "https://splunk.example.com/en-US/app/search/search"
+          }
+        ]
+      }
+    }
+  ]
+}

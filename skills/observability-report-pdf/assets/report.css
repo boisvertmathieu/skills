@@ -1,0 +1,101 @@
+/* Thème du rapport d'observation. Modifier les variables pour l'adapter à votre image de marque. */
+:root {
+  --ink: #191919;
+  --ink-2: #555555;
+  --ink-3: #8a8a8a;
+  --rule: #dddddd;
+  --panel: #f6f7f9;
+  --accent: #1f4e79;
+  --code-bg: #f3f4f6;
+
+  --sev-critical: #a1251b;
+  --sev-high: #c4520c;
+  --sev-medium: #a87000;
+  --sev-low: #2f6f9f;
+  --sev-info: #5f6b76;
+  --ok: #2e7d32;
+}
+
+/* Les règles @page (format, en-tête, pied de page) sont générées par render_report.py. */
+
+* { box-sizing: border-box; }
+html { font-family: "Inter", "Segoe UI", "Helvetica Neue", Arial, "DejaVu Sans", sans-serif; font-size: 9.5pt; line-height: 1.45; color: var(--ink); }
+body { margin: 0; }
+h1, h2, h3 { line-height: 1.2; margin: 0; }
+h1 { font-size: 18pt; font-weight: 700; }
+h2 { font-size: 12pt; font-weight: 700; color: var(--accent); margin: 18pt 0 6pt; padding-bottom: 3pt; border-bottom: 1.5pt solid var(--accent); break-after: avoid; }
+h3 { font-size: 10.5pt; font-weight: 700; margin: 0 0 4pt; break-after: avoid; }
+p { margin: 0 0 6pt; }
+a { color: var(--accent); text-decoration: none; word-break: break-all; }
+ul { margin: 0 0 6pt; padding-left: 14pt; }
+li { margin-bottom: 2pt; }
+.muted { color: var(--ink-2); }
+.small { font-size: 8pt; }
+
+.watermark { position: fixed; top: 42%; left: 0; right: 0; text-align: center; transform: rotate(-30deg); font-size: 72pt; font-weight: 800; color: rgba(0,0,0,.045); letter-spacing: .1em; z-index: -1; }
+
+/* En-tête */
+.header { border-bottom: 3pt solid var(--accent); padding-bottom: 8pt; margin-bottom: 10pt; }
+.header .kicker { font-size: 8pt; font-weight: 600; letter-spacing: .08em; text-transform: uppercase; color: var(--ink-2); margin-bottom: 3pt; }
+.header .meta { margin-top: 5pt; font-size: 8pt; color: var(--ink-2); }
+.header .meta span + span::before { content: "·"; margin: 0 5pt; color: var(--ink-3); }
+
+/* Badges : toujours un libellé texte, jamais la couleur seule */
+.badge { display: inline-block; padding: 1.5pt 6pt; border-radius: 3pt; font-size: 7.5pt; font-weight: 700; letter-spacing: .04em; text-transform: uppercase; color: #fff; background: var(--sev-info); white-space: nowrap; }
+.badge.outline { background: transparent; color: var(--ink-2); border: .75pt solid var(--ink-3); }
+.sev-critical { background: var(--sev-critical); }
+.sev-high { background: var(--sev-high); }
+.sev-medium { background: var(--sev-medium); }
+.sev-low { background: var(--sev-low); }
+.sev-info { background: var(--sev-info); }
+
+/* Résumé */
+.summary { background: var(--panel); border-left: 4pt solid var(--accent); padding: 9pt 11pt; margin-bottom: 10pt; break-inside: avoid; }
+.summary .badges { margin-bottom: 6pt; }
+.summary .badges .badge { margin-right: 4pt; }
+.summary .headline { font-size: 11pt; font-weight: 600; margin-bottom: 6pt; }
+.summary ul { margin-bottom: 0; }
+
+/* Indicateurs */
+.tiles { display: flex; flex-wrap: wrap; gap: 6pt; margin: 6pt 0 8pt; }
+.tile { flex: 1 1 0; min-width: 95pt; border: .75pt solid var(--rule); border-radius: 4pt; padding: 6pt 8pt; break-inside: avoid; }
+.tile .label { font-size: 7.5pt; color: var(--ink-2); text-transform: uppercase; letter-spacing: .04em; }
+.tile .value { font-size: 15pt; font-weight: 700; margin: 1pt 0; }
+.tile .baseline { font-size: 7.5pt; color: var(--ink-2); }
+.trend-bad { color: var(--sev-critical); }
+.trend-good { color: var(--ok); }
+
+/* Tableaux */
+table { width: 100%; border-collapse: collapse; margin: 4pt 0 8pt; font-size: 8.5pt; }
+th { text-align: left; font-weight: 600; color: var(--ink-2); font-size: 7.5pt; text-transform: uppercase; letter-spacing: .04em; border-bottom: 1pt solid var(--ink-3); padding: 3pt 5pt; }
+td { border-bottom: .5pt solid var(--rule); padding: 4pt 5pt; vertical-align: top; }
+tr { break-inside: avoid; }
+table.kv th { width: 26%; text-transform: none; letter-spacing: 0; font-size: 8.5pt; border-bottom: .5pt solid var(--rule); vertical-align: top; }
+td.nowrap, th.nowrap { white-space: nowrap; }
+.tl-type { font-size: 7pt; font-weight: 700; text-transform: uppercase; letter-spacing: .04em; color: var(--ink-2); }
+.tl-change .tl-type { color: var(--accent); }
+.tl-detection .tl-type, .tl-symptom .tl-type { color: var(--sev-high); }
+.tl-resolution .tl-type { color: var(--ok); }
+
+/* Constats */
+.finding { border: .75pt solid var(--rule); border-radius: 4pt; padding: 8pt 10pt; margin-bottom: 8pt; }
+.finding-head { display: flex; align-items: baseline; gap: 6pt; margin-bottom: 4pt; break-after: avoid; }
+.finding-head .fid { font-weight: 700; color: var(--accent); }
+.finding-head h3 { flex: 1; margin: 0; }
+.evidence { margin-top: 6pt; break-inside: avoid; }
+.evidence .ev-label { font-size: 8pt; font-weight: 600; color: var(--ink-2); margin-bottom: 2pt; }
+.evidence .ev-label .src { font-weight: 400; color: var(--ink-3); }
+pre, code { font-family: "JetBrains Mono", "Cascadia Mono", Consolas, "DejaVu Sans Mono", monospace; }
+pre { background: var(--code-bg); border-radius: 3pt; padding: 5pt 7pt; margin: 0; font-size: 7.5pt; line-height: 1.4; white-space: pre-wrap; word-break: break-all; }
+.metric-ev { font-size: 11pt; font-weight: 700; }
+.ev-link { font-size: 8pt; margin-top: 2pt; }
+.chart svg { width: 100%; height: auto; display: block; }
+.chart .caption { font-size: 7.5pt; color: var(--ink-2); margin-top: 2pt; }
+.evidence img { max-width: 100%; max-height: 90mm; border: .5pt solid var(--rule); }
+
+/* Cause racine */
+.rootcause { background: var(--panel); padding: 9pt 11pt; border-radius: 4pt; break-inside: avoid; }
+.rootcause .hypothesis { font-size: 10.5pt; font-weight: 600; margin-bottom: 4pt; }
+
+/* Mention IA */
+.ai-note { margin-top: 14pt; padding: 7pt 9pt; border: .75pt dashed var(--ink-3); border-radius: 4pt; font-size: 7.5pt; color: var(--ink-2); break-inside: avoid; }
