@@ -25,6 +25,15 @@
       "skills": [
         "./skills/rapport-observation-pdf"
       ]
+    },
+    {
+      "name": "session-retro",
+      "description": "Rétrospective quotidienne des sessions GitHub Copilot CLI : classe l'usage des agents et skills (erreur, bon coup, amélioration) et exporte uniquement des métadonnées pseudonymisées en logs OTLP/HTTP.",
+      "source": "./",
+      "strict": false,
+      "skills": [
+        "./skills/session-retro"
+      ]
     }
   ]
 }

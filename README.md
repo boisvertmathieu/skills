@@ -8,6 +8,7 @@ Collection personnelle de skills pour agents IA. Les skills suivent le format ou
 |---|---|
 | [`qa-test-cases`](skills/qa-test-cases/SKILL.md) | Analyse les modifications courantes d'un dépôt git et extrait, comme un analyste QA, tous les cas de tests pertinents dans un JSON structuré et validé, prêt à être transformé en collection Postman ou en scénarios Gherkin. |
 | [`rapport-observation-pdf`](skills/rapport-observation-pdf/SKILL.md) | Transforme le résultat d'une investigation sur des plateformes de surveillance (Dynatrace, Splunk…) en rapport d'observation PDF lisible par un gestionnaire et partageable dans Teams. La structure s'adapte à la situation (plan, concepts clés, sections personnalisées) ; masquage des données sensibles et carte adaptative Teams facultative. |
+| [`session-retro`](skills/session-retro/SKILL.md) | Rétrospective quotidienne des sessions GitHub Copilot CLI terminées : classe l'usage de chaque agent ou skill (erreur, bon coup, amélioration) avec des codes de suggestion d'un catalogue fermé et exporte uniquement des métadonnées pseudonymisées en logs OTLP/HTTP. Propre à Copilot CLI (exception documentée à la règle d'agnosticisme). |
 
 ## Installation
 
@@ -81,6 +82,20 @@ python3 skills/rapport-observation-pdf/scripts/generer_rapport.py rapport.json -
 
 Prérequis : `python3` ; pour le PDF, WeasyPrint (`pip install weasyprint`), Chrome, Chromium ou Edge, ou wkhtmltopdf. Sans moteur PDF, `--html-seulement` produit un HTML autonome imprimable depuis un navigateur.
 
+## Utilisation de `session-retro`
+
+Contrairement aux autres skills, `session-retro` est propre à **GitHub Copilot CLI** : il lit le format de session de cet agent et appelle `copilot -p` pour la classification. Cette exception à la règle d'agnosticisme est isolée dans un seul module, `scripts/copilot_format.py`.
+
+Installation sur un poste (timer systemd utilisateur, ou Planificateur de tâches Windows sous WSL) :
+
+```bash
+bash skills/session-retro/scripts/install.sh
+```
+
+Puis, par exemple : « Montre-moi l'état de session-retro » ou « Simule la rétro de mes sessions Copilot sans rien envoyer ». Ce qui est collecté, ce qui ne l'est pas, la configuration OTLP et le texte de transparence destiné aux développeurs sont décrits dans [`skills/session-retro/README.md`](skills/session-retro/README.md).
+
+Prérequis : Copilot CLI, `python3` 3.8 ou plus (bibliothèque standard uniquement), `bash` et `flock`.
+
 ## Structure du dépôt
 
 ```
@@ -97,6 +112,6 @@ skills/
 ## Ajouter un skill
 
 1. Créer `skills/<nom-du-skill>/SKILL.md` avec un frontmatter `name` (identique au nom du dossier, en minuscules et tirets) et une `description` qui dit **quoi** faire et **quand** l'utiliser.
-2. Rester agnostique : pas d'outils, de commandes ou de chemins propres à un agent dans les instructions. Les scripts doivent utiliser des outils standards, et les chemins être relatifs au dossier du skill.
+2. Rester agnostique : pas d'outils, de commandes ou de chemins propres à un agent dans les instructions (sauf skill explicitement dédié à un agent, comme `session-retro`, qui isole cette dépendance et la documente). Les scripts doivent utiliser des outils standards, et les chemins être relatifs au dossier du skill.
 3. Ajouter une ligne au tableau « Skills disponibles » ci-dessus.
 4. Optionnel : ajouter une entrée dans `plugins` de `.claude-plugin/marketplace.json`.

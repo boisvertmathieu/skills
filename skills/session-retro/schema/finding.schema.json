@@ -1,0 +1,269 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:session-retro:finding:1.0",
+  "title": "Finding session-retro",
+  "description": "Un constat sur un agent ou un skill utilisé pendant une session d'agent de code. Il ne contient que des énumérations fermées, des nombres, des booléens, des dates et des pseudonymes HMAC : aucun texte libre. La définition $defs/sortie_modele décrit la réponse attendue du modèle ; le script la complète ensuite (pseudonymes, dates, compteurs) pour obtenir un finding complet.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "version_schema",
+    "id_finding",
+    "id_session",
+    "id_dev",
+    "date_session",
+    "date_analyse",
+    "cible",
+    "type",
+    "categorie",
+    "suggestions",
+    "severite",
+    "confiance",
+    "compteurs"
+  ],
+  "properties": {
+    "version_schema": { "const": "1.0" },
+    "id_finding": {
+      "$ref": "#/$defs/hmac",
+      "description": "HMAC de (session, cible, type, catégorie) : identifiant stable, pour l'idempotence et la déduplication côté réception."
+    },
+    "id_session": { "$ref": "#/$defs/hmac", "description": "HMAC de l'identifiant de session." },
+    "id_dev": { "$ref": "#/$defs/hmac", "description": "HMAC de l'identifiant du développeur." },
+    "date_session": { "$ref": "#/$defs/date_heure", "description": "Début de la session, arrondi à l'heure (UTC)." },
+    "date_analyse": { "$ref": "#/$defs/date_heure", "description": "Moment de l'analyse, arrondi à l'heure (UTC)." },
+    "cible": { "$ref": "#/$defs/cible" },
+    "type": { "$ref": "#/$defs/type_observation" },
+    "categorie": { "$ref": "#/$defs/categorie" },
+    "suggestions": { "$ref": "#/$defs/suggestions" },
+    "severite": { "$ref": "#/$defs/severite" },
+    "confiance": { "$ref": "#/$defs/confiance" },
+    "compteurs": { "$ref": "#/$defs/compteurs" }
+  },
+  "allOf": [{ "$ref": "#/$defs/coherence" }],
+  "$defs": {
+    "hmac": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "sha256": {
+      "type": ["string", "null"],
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "date_heure": {
+      "type": "string",
+      "pattern": "^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])T([01][0-9]|2[0-3]):00:00Z$"
+    },
+    "nom_cible": {
+      "type": "string",
+      "pattern": "^[a-z0-9]([a-z0-9-]{0,62}[a-z0-9])?(:[a-z0-9]([a-z0-9-]{0,62}[a-z0-9])?)?$",
+      "enum": ["autre"],
+      "$comment": "Liste fermée. Le script ajoute à cet enum, à l'exécution, les noms de la liste autorisée locale (config/noms-autorises.txt et le fichier de l'utilisateur). Un nom absent de la liste devient « autre » ; son HMAC reste dans nom_hmac."
+    },
+    "cible": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type", "nom", "nom_hmac", "origine", "declenchement", "sha256"],
+      "properties": {
+        "type": { "enum": ["agent", "skill"] },
+        "nom": { "$ref": "#/$defs/nom_cible" },
+        "nom_hmac": { "$ref": "#/$defs/hmac" },
+        "origine": { "enum": ["integre", "personnel", "projet", "plugin", "distant", "inconnue"] },
+        "declenchement": { "enum": ["utilisateur", "agent", "contexte", "inconnu"] },
+        "sha256": {
+          "$ref": "#/$defs/sha256",
+          "description": "SHA-256 du contenu de la définition (SKILL.md ou fichier d'agent) au moment de l'utilisation, ou null s'il est introuvable."
+        }
+      }
+    },
+    "categorie": { "enum": ["erreur", "bon_coup", "amelioration"] },
+    "type_observation": {
+      "enum": [
+        "echec_execution",
+        "resultat_incorrect",
+        "consigne_ignoree",
+        "declenchement_inapproprie",
+        "boucle_ou_repetition",
+        "interruption_utilisateur",
+        "blocage_permission",
+        "cout_excessif",
+        "reussite_directe",
+        "gain_efficacite",
+        "bonne_delegation",
+        "autre"
+      ]
+    },
+    "type_positif": {
+      "enum": ["reussite_directe", "gain_efficacite", "bonne_delegation", "autre"]
+    },
+    "type_negatif": {
+      "enum": [
+        "echec_execution",
+        "resultat_incorrect",
+        "consigne_ignoree",
+        "declenchement_inapproprie",
+        "boucle_ou_repetition",
+        "interruption_utilisateur",
+        "blocage_permission",
+        "cout_excessif",
+        "autre"
+      ]
+    },
+    "code_suggestion": {
+      "enum": [
+        "DESCRIPTION_A_PRECISER",
+        "DESCRIPTION_TROP_LARGE",
+        "DECLENCHEURS_A_AJOUTER",
+        "INSTRUCTIONS_A_CLARIFIER",
+        "INSTRUCTIONS_CONTRADICTOIRES",
+        "INSTRUCTIONS_TROP_LONGUES",
+        "ETAPES_A_ORDONNER",
+        "EXEMPLE_A_AJOUTER",
+        "FORMAT_SORTIE_A_PRECISER",
+        "CRITERES_ARRET_A_DEFINIR",
+        "VERIFICATION_A_AJOUTER",
+        "OUTIL_MANQUANT",
+        "OUTILS_A_RESTREINDRE",
+        "PERMISSION_A_DOCUMENTER",
+        "COMMANDE_A_CORRIGER",
+        "SCRIPT_A_FIABILISER",
+        "PREREQUIS_A_DOCUMENTER",
+        "CONTEXTE_A_FOURNIR",
+        "REFERENCE_A_AJOUTER",
+        "CONTEXTE_A_REDUIRE",
+        "DELEGUER_A_UN_SOUS_AGENT",
+        "EVITER_LA_DELEGATION",
+        "MODELE_A_AJUSTER",
+        "DECOUPER_LA_TACHE",
+        "PRATIQUE_A_CONSERVER",
+        "PRATIQUE_A_GENERALISER",
+        "EXEMPLE_A_PARTAGER",
+        "AUCUNE_ACTION"
+      ]
+    },
+    "code_positif": {
+      "enum": ["PRATIQUE_A_CONSERVER", "PRATIQUE_A_GENERALISER", "EXEMPLE_A_PARTAGER", "AUCUNE_ACTION"]
+    },
+    "code_correctif": {
+      "enum": [
+        "DESCRIPTION_A_PRECISER",
+        "DESCRIPTION_TROP_LARGE",
+        "DECLENCHEURS_A_AJOUTER",
+        "INSTRUCTIONS_A_CLARIFIER",
+        "INSTRUCTIONS_CONTRADICTOIRES",
+        "INSTRUCTIONS_TROP_LONGUES",
+        "ETAPES_A_ORDONNER",
+        "EXEMPLE_A_AJOUTER",
+        "FORMAT_SORTIE_A_PRECISER",
+        "CRITERES_ARRET_A_DEFINIR",
+        "VERIFICATION_A_AJOUTER",
+        "OUTIL_MANQUANT",
+        "OUTILS_A_RESTREINDRE",
+        "PERMISSION_A_DOCUMENTER",
+        "COMMANDE_A_CORRIGER",
+        "SCRIPT_A_FIABILISER",
+        "PREREQUIS_A_DOCUMENTER",
+        "CONTEXTE_A_FOURNIR",
+        "REFERENCE_A_AJOUTER",
+        "CONTEXTE_A_REDUIRE",
+        "DELEGUER_A_UN_SOUS_AGENT",
+        "EVITER_LA_DELEGATION",
+        "MODELE_A_AJUSTER",
+        "DECOUPER_LA_TACHE"
+      ]
+    },
+    "suggestions": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/code_suggestion" },
+      "maxItems": 4,
+      "uniqueItems": true
+    },
+    "severite": { "enum": ["info", "faible", "moyenne", "elevee", "critique"] },
+    "confiance": { "type": "number", "minimum": 0, "maximum": 1 },
+    "compteur": { "type": "integer", "minimum": 0, "maximum": 1000000000 },
+    "compteurs": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "invocations",
+        "appels_outils",
+        "echecs_outils",
+        "refus_permission",
+        "messages_utilisateur",
+        "interruptions",
+        "erreurs",
+        "duree_s",
+        "tokens"
+      ],
+      "properties": {
+        "invocations": { "$ref": "#/$defs/compteur" },
+        "appels_outils": { "$ref": "#/$defs/compteur" },
+        "echecs_outils": { "$ref": "#/$defs/compteur" },
+        "refus_permission": { "$ref": "#/$defs/compteur" },
+        "messages_utilisateur": { "$ref": "#/$defs/compteur" },
+        "interruptions": { "$ref": "#/$defs/compteur" },
+        "erreurs": { "$ref": "#/$defs/compteur" },
+        "duree_s": { "$ref": "#/$defs/compteur" },
+        "tokens": { "$ref": "#/$defs/compteur" }
+      }
+    },
+    "coherence": {
+      "$comment": "Règles communes au finding et à la sortie du modèle. Un bon coup est de sévérité info, d'un type positif, et ne propose que des codes positifs. Une erreur ou une amélioration est d'un type négatif et propose au moins un code correctif.",
+      "allOf": [
+        {
+          "if": { "properties": { "categorie": { "const": "bon_coup" } }, "required": ["categorie"] },
+          "then": {
+            "properties": {
+              "severite": { "const": "info" },
+              "type": { "$ref": "#/$defs/type_positif" },
+              "suggestions": { "type": "array", "items": { "$ref": "#/$defs/code_positif" } }
+            }
+          }
+        },
+        {
+          "if": { "properties": { "categorie": { "enum": ["erreur", "amelioration"] } }, "required": ["categorie"] },
+          "then": {
+            "properties": {
+              "type": { "$ref": "#/$defs/type_negatif" },
+              "suggestions": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/code_correctif" } }
+            }
+          }
+        },
+        {
+          "if": { "properties": { "categorie": { "const": "erreur" } }, "required": ["categorie"] },
+          "then": { "properties": { "severite": { "enum": ["faible", "moyenne", "elevee", "critique"] } } }
+        }
+      ]
+    },
+    "finding_modele": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["cible", "type", "categorie", "suggestions", "severite", "confiance"],
+      "properties": {
+        "cible": {
+          "type": "string",
+          "pattern": "^c[1-9][0-9]{0,2}$",
+          "description": "Référence d'une cible du résumé (c1, c2…). Le script la remplace par la cible réelle."
+        },
+        "type": { "$ref": "#/$defs/type_observation" },
+        "categorie": { "$ref": "#/$defs/categorie" },
+        "suggestions": { "$ref": "#/$defs/suggestions" },
+        "severite": { "$ref": "#/$defs/severite" },
+        "confiance": { "$ref": "#/$defs/confiance" }
+      },
+      "allOf": [{ "$ref": "#/$defs/coherence" }]
+    },
+    "sortie_modele": {
+      "description": "Réponse attendue du modèle : un seul objet JSON, rien d'autre.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["version", "findings"],
+      "properties": {
+        "version": { "const": "1.0" },
+        "findings": {
+          "type": "array",
+          "maxItems": 20,
+          "items": { "$ref": "#/$defs/finding_modele" }
+        }
+      }
+    }
+  }
+}

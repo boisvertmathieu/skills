@@ -1,0 +1,5 @@
+# Noms d'agents et de skills qui peuvent apparaître en clair dans les findings.
+# Un nom par ligne, en minuscules (lettres, chiffres, tirets ; « plugin:nom » pour un plugin).
+# Tout autre nom est exporté comme « autre », avec son HMAC dans cible.nom_hmac.
+# Les agents et skills intégrés à Copilot CLI sont déjà autorisés (scripts/copilot_format.py).
+# Ajoutez ici les noms partagés par votre équipe, ou dans ~/.config/session-retro/noms-autorises.txt.

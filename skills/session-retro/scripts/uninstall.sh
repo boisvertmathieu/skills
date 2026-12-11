@@ -1,0 +1,70 @@
+#!/usr/bin/env bash
+# Désinstallation idempotente de session-retro : on peut la relancer sans risque.
+#
+#   bash scripts/uninstall.sh [--purger]
+#
+# Retire la planification (timer systemd, tâche Windows) et la copie installée du skill.
+# Par défaut, la configuration et la clé HMAC sont conservées, pour qu'une réinstallation
+# garde les mêmes pseudonymes. --purger supprime aussi la configuration, la clé, l'état
+# local et la file d'export (les findings non envoyés sont alors perdus).
+set -euo pipefail
+
+CONFIG_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/session-retro"
+ETAT_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/session-retro"
+PURGER=0
+
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --purger) PURGER=1; shift ;;
+    -h|--help) sed -n '2,10p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    *) echo "erreur : option inconnue : $1" >&2; exit 1 ;;
+  esac
+done
+info() { echo "• $*"; }
+
+MODE=""
+DESTINATION=""
+if [ -f "$CONFIG_DIR/installation" ]; then
+  MODE="$(sed -n 's/^mode=//p' "$CONFIG_DIR/installation")"
+  DESTINATION="$(sed -n 's/^destination=//p' "$CONFIG_DIR/installation")"
+fi
+if [ -f "$CONFIG_DIR/config.env" ]; then
+  ETAT_CONFIG="$(sed -n 's/^[[:space:]]*SESSION_RETRO_STATE_DIR[[:space:]]*=[[:space:]]*//p' "$CONFIG_DIR/config.env" | tail -n 1)"
+  [ -z "$ETAT_CONFIG" ] || ETAT_DIR="${ETAT_CONFIG/#\~/$HOME}"
+fi
+
+# --- Timer systemd
+if command -v systemctl >/dev/null 2>&1; then
+  systemctl --user disable --now session-retro.timer >/dev/null 2>&1 || true
+fi
+UNITES="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user"
+if [ -f "$UNITES/session-retro.timer" ] || [ -f "$UNITES/session-retro.service" ]; then
+  rm -f "$UNITES/session-retro.timer" "$UNITES/session-retro.service"
+  systemctl --user daemon-reload >/dev/null 2>&1 || true
+  info "timer systemd retiré"
+fi
+
+# --- Tâche Windows (sous WSL)
+if command -v powershell.exe >/dev/null 2>&1; then
+  powershell.exe -NoProfile -NonInteractive -Command \
+    "Unregister-ScheduledTask -TaskName 'session-retro' -Confirm:\$false -ErrorAction SilentlyContinue" >/dev/null 2>&1 || true
+  info "tâche Windows retirée (si elle existait)"
+fi
+rm -f "$CONFIG_DIR/planificateur"
+
+# --- Copie du skill (jamais un dossier installé « sur place »)
+if [ "$MODE" = "copie" ] && [ -n "$DESTINATION" ] && [ -d "$DESTINATION" ]; then
+  case "$DESTINATION" in
+    */session-retro) rm -rf "$DESTINATION"; info "skill retiré de $DESTINATION" ;;
+    *) echo "avertissement : destination inattendue, non supprimée : $DESTINATION" >&2 ;;
+  esac
+fi
+rm -f "$CONFIG_DIR/installation"
+
+# --- Données locales
+if [ "$PURGER" -eq 1 ]; then
+  rm -rf "$CONFIG_DIR" "$ETAT_DIR"
+  info "configuration, clé HMAC, état et file d'export supprimés"
+else
+  info "conservés : $CONFIG_DIR (configuration, clé HMAC) et $ETAT_DIR (état, file). --purger pour tout supprimer."
+fi

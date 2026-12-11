@@ -1,0 +1,172 @@
+"""Extracteur déterministe et lecture du format, sur les fixtures synthétiques."""
+from __future__ import annotations
+
+import hashlib
+import json
+import shutil
+import sqlite3
+import tempfile
+import unittest
+from datetime import datetime, timezone
+from pathlib import Path
+
+from aide import FIXTURES, SESSION_A, SESSION_B, SESSION_C
+
+import copilot_format
+import extract
+
+
+def lire(identifiant: str, racine: Path = FIXTURES):
+    session = next(s for s in copilot_format.lister_sessions(racine) if s.identifiant == identifiant)
+    return copilot_format.lire_session(session, racine)
+
+
+class TestLectureFormat(unittest.TestCase):
+    def test_liste_les_trois_sessions(self):
+        ids = [s.identifiant for s in copilot_format.lister_sessions(FIXTURES)]
+        self.assertEqual(ids, [SESSION_A, SESSION_B, SESSION_C])
+
+    def test_ligne_illisible_et_evenement_ephemere_ignores(self):
+        lue = lire(SESSION_A)
+        self.assertEqual(lue.lignes_illisibles, 1)
+        self.assertNotIn("texte éphémère", json.dumps([f.champs for f in lue.faits], ensure_ascii=False))
+
+    def test_session_terminee_par_shutdown(self):
+        self.assertTrue(lire(SESSION_A).terminee)
+        self.assertFalse(lire(SESSION_C).terminee)  # pas de shutdown : l'inactivité décidera
+
+    def test_dates(self):
+        self.assertEqual(
+            copilot_format.lire_date("2026-11-02T09:14:03.120Z"),
+            datetime(2026, 11, 2, 9, 14, 3, 120000, tzinfo=timezone.utc),
+        )
+        self.assertEqual(
+            copilot_format.lire_date("2026-11-02T11:14:03+02:00"),
+            datetime(2026, 11, 2, 9, 14, 3, tzinfo=timezone.utc),
+        )
+        self.assertEqual(copilot_format.lire_date(0), datetime(1970, 1, 1, tzinfo=timezone.utc))
+        self.assertIsNone(copilot_format.lire_date("pas une date"))
+        self.assertIsNone(copilot_format.lire_date(True))
+
+    def test_index_session_store_en_lecture_seule(self):
+        temp = Path(tempfile.mkdtemp())
+        try:
+            racine = temp / "home"
+            shutil.copytree(FIXTURES, racine)
+            base = sqlite3.connect(racine / "session-store.db")
+            base.execute("CREATE TABLE sessions (id TEXT PRIMARY KEY, cwd TEXT, summary TEXT, created_at TEXT, updated_at TEXT)")
+            base.execute("INSERT INTO sessions VALUES (?, '/secret', 'résumé', '2026-11-02 09:14:03', '2099-01-01 00:00:00')", (SESSION_A,))
+            base.commit()
+            base.close()
+            avant = (racine / "session-store.db").read_bytes()
+            session = next(s for s in copilot_format.lister_sessions(racine) if s.identifiant == SESSION_A)
+            self.assertEqual(session.creation, datetime(2026, 11, 2, 9, 14, 3, tzinfo=timezone.utc))
+            self.assertEqual(session.derniere_modification.year, 2099)
+            self.assertEqual((racine / "session-store.db").read_bytes(), avant)
+        finally:
+            shutil.rmtree(temp)
+
+    def test_serveurs_mcp_desactives_et_outils_refuses(self):
+        arguments = copilot_format.arguments_analyse(
+            FIXTURES, "fusion", "standard", "id", Path("/tmp/x"), Path("/tmp/u.json")
+        )
+        self.assertIn("--disable-builtin-mcps", arguments)
+        for serveur in ("serveur-interne", "outils-locaux"):
+            i = arguments.index(serveur)
+            self.assertEqual(arguments[i - 1], "--disable-mcp-server")
+        for famille in ("shell", "write", "read", "url", "memory"):
+            self.assertIn(f"--deny-tool={famille}", arguments)
+        self.assertIn("--excluded-tools=bash", arguments)
+        self.assertIn("--no-custom-instructions", arguments)
+        self.assertIn("--sync-session=off", arguments)
+        self.assertEqual(arguments[arguments.index("--model") + 1], "fusion")
+        self.assertEqual(arguments[arguments.index("--fusion-tier") + 1], "standard")
+        self.assertNotIn("--allow-all", arguments)
+        self.assertNotIn("--yolo", arguments)
+        self.assertFalse([a for a in arguments if a.startswith("--allow-tool")])
+
+    def test_niveau_fusion_absent_pour_un_autre_modele(self):
+        arguments = copilot_format.arguments_analyse(FIXTURES, "autre-modele", "standard", "id", Path("/x"), Path("/u"))
+        self.assertNotIn("--fusion-tier", arguments)
+
+
+class TestExtracteur(unittest.TestCase):
+    def test_session_a_cibles_et_compteurs(self):
+        extraction = extract.extraire(lire(SESSION_A))
+        self.assertEqual([(c.ref, c.type, c.nom) for c in extraction.cibles],
+                         [("c1", "skill", "generateur-tests"), ("c2", "agent", "explore")])
+        skill, agent = extraction.cibles
+        self.assertEqual(skill.origine, "personnel")
+        self.assertEqual(skill.declenchement, "agent")
+        contenu = "---\nname: generateur-tests\ndescription: Génère des tests unitaires.\n---\nLance pytest-gen sur le module.\n"
+        self.assertEqual(skill.sha256, hashlib.sha256(contenu.encode("utf-8")).hexdigest())
+        self.assertEqual(skill.compteurs, {
+            "invocations": 1, "appels_outils": 2, "echecs_outils": 2, "refus_permission": 0,
+            "messages_utilisateur": 1, "interruptions": 0, "erreurs": 0, "duree_s": 44, "tokens": 1500,
+        })
+        self.assertEqual(agent.origine, "integre")
+        self.assertEqual(agent.compteurs["appels_outils"], 3)   # max(outils vus, totalToolCalls)
+        self.assertEqual(agent.compteurs["tokens"], 650)        # totalTokens du sous-agent
+        self.assertEqual(agent.compteurs["duree_s"], 42)        # durationMs du sous-agent
+        self.assertEqual(agent.compteurs["messages_utilisateur"], 1)  # réaction après la fin
+        self.assertEqual(extraction.resume_session["fin"], "normale")
+
+    def test_session_b_sans_cible(self):
+        self.assertEqual(extract.extraire(lire(SESSION_B)).cibles, [])
+
+    def test_session_c_agent_personnalise_et_sous_agent_en_echec(self):
+        extraction = extract.extraire(lire(SESSION_C))
+        choisi, tache = extraction.cibles
+        self.assertEqual((choisi.nom, choisi.origine, choisi.declenchement), ("revue-securite", "personnel", "utilisateur"))
+        definition = (FIXTURES / "agents" / "revue-securite.agent.md").read_bytes()
+        self.assertEqual(choisi.sha256, hashlib.sha256(definition).hexdigest())
+        self.assertEqual(choisi.compteurs["refus_permission"], 1)
+        self.assertEqual(choisi.compteurs["interruptions"], 1)
+        self.assertEqual(choisi.compteurs["appels_outils"], 0)  # l'outil du sous-agent ne compte pas ici
+        self.assertEqual((tache.nom, tache.origine), ("task", "integre"))
+        self.assertEqual(tache.compteurs["echecs_outils"], 1)
+        self.assertEqual(tache.compteurs["erreurs"], 1)
+        self.assertEqual(tache.compteurs["appels_outils"], 2)
+        self.assertEqual(extraction.resume_session["fin"], "inconnue")
+
+    def test_deterministe(self):
+        premier = json.dumps(extract.extraire(lire(SESSION_A)).digest(), sort_keys=True)
+        second = json.dumps(extract.extraire(lire(SESSION_A)).digest(), sort_keys=True)
+        self.assertEqual(premier, second)
+
+    def test_chronologie_triee(self):
+        for cible in extract.extraire(lire(SESSION_A)).cibles:
+            temps = [e["t"] for e in cible.chronologie]
+            self.assertEqual(temps, sorted(temps))
+
+    def test_extraits_nettoyes(self):
+        texte = json.dumps(extract.extraire(lire(SESSION_A)).digest(), ensure_ascii=False)
+        texte += json.dumps(extract.extraire(lire(SESSION_C)).digest(), ensure_ascii=False)
+        for interdit in ("ghp_AAAA", "alice@example.com", "hunter2", "Sup3rS3cret", "AKIAABCDEFGHIJKLMNOP",
+                         "sk-ABCDEFGH", "user:pa55", "/home/alice"):
+            self.assertNotIn(interdit, texte)
+
+    def test_sans_extraits(self):
+        digest = extract.extraire(lire(SESSION_A)).digest(extraits=False)
+        self.assertNotIn("extrait", json.dumps(digest))
+        self.assertNotIn("pytest-gen", json.dumps(digest))
+
+    def test_digest_borne(self):
+        extraction = extract.extraire(lire(SESSION_A))
+        complet, taille = extract.digest_borne(extraction, True, 100000)
+        self.assertIn("extrait", json.dumps(complet))
+        reduit, taille_reduite = extract.digest_borne(extraction, True, 250)
+        self.assertLessEqual(taille_reduite, taille)
+        self.assertNotIn("extrait", json.dumps(reduit))
+        self.assertTrue(all("compteurs" in c for c in reduit["cibles"]))
+
+    def test_nettoyer(self):
+        self.assertEqual(extract.nettoyer("Bearer abcdefghijklmnop"), "Bearer [secret]")
+        self.assertEqual(extract.nettoyer("api_key: 12345678"), "api_key: [secret]")
+        self.assertIn("[cle_privee]", extract.nettoyer("-----BEGIN RSA PRIVATE KEY-----\nabc\n-----END RSA PRIVATE KEY-----"))
+        self.assertEqual(len(extract.nettoyer("mot " * 300)), extract.LONGUEUR_EXTRAIT)
+        self.assertEqual(extract.nettoyer("x" * 1000), "[valeur_longue]")
+
+
+if __name__ == "__main__":
+    unittest.main()
