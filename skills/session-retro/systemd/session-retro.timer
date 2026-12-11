@@ -1,0 +1,14 @@
+# Gabarit : installé dans ~/.config/systemd/user/ par install.sh.
+# Persistent=true rattrape l'exécution manquée au prochain démarrage (utile sous WSL,
+# dont la machine virtuelle s'arrête quand aucun terminal n'est ouvert).
+[Unit]
+Description=Exécution quotidienne de session-retro
+
+[Timer]
+OnCalendar=*-*-* @HEURE@:00
+Persistent=true
+RandomizedDelaySec=20min
+AccuracySec=5min
+
+[Install]
+WantedBy=timers.target

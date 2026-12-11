@@ -1,0 +1,11 @@
+# Gabarit : install.sh remplace @RUN_SH@ et l'installe dans ~/.config/systemd/user/.
+[Unit]
+Description=Rétrospective des sessions Copilot CLI (session-retro)
+Documentation=file://@DOSSIER_SKILL@/README.md
+
+[Service]
+Type=oneshot
+ExecStart=/bin/bash @RUN_SH@
+Nice=10
+IOSchedulingClass=idle
+TimeoutStartSec=2h

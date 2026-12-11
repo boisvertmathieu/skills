@@ -1,0 +1,12 @@
+{
+  "mcpServers": {
+    "serveur-interne": {
+      "type": "http",
+      "url": "https://mcp.example.invalid"
+    },
+    "outils-locaux": {
+      "type": "local",
+      "command": "outils-mcp"
+    }
+  }
+}

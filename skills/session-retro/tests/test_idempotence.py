@@ -1,0 +1,207 @@
+"""Idempotence, file hors ligne, plafonds, verrou et exclusion des sessions d'analyse."""
+from __future__ import annotations
+
+import fcntl
+import json
+import os
+import shutil
+import unittest
+from datetime import datetime, timezone
+from unittest import mock
+
+from aide import SESSION_A, SESSION_B, SESSION_C, CollecteurOtlp, TestAvecEnvironnement, port_ferme
+
+
+def nb_logs(collecteur):
+    return sum(len(c["resourceLogs"][0]["scopeLogs"][0]["logRecords"]) for c in collecteur.charges())
+
+
+class TestIdempotence(TestAvecEnvironnement):
+    def setUp(self):
+        super().setUp()
+        self.collecteur = CollecteurOtlp()
+        self.patch_url = mock.patch.dict(os.environ, {"SESSION_RETRO_OTLP_ENDPOINT": self.collecteur.url})
+        self.patch_url.start()
+
+    def tearDown(self):
+        self.patch_url.stop()
+        self.collecteur.fermer()
+        super().tearDown()
+
+    def test_deuxieme_execution_ne_refait_rien(self):
+        premier = self.lancer()
+        self.assertEqual(premier["code"], 0, premier["stderr"])
+        self.assertEqual(len(self.appels_copilot()), 2)  # sessions A et C ; B n'a pas de cible
+        self.assertEqual(nb_logs(self.collecteur), 4)
+        etat = self.etat_json()
+        self.assertEqual(etat["sessions"][SESSION_A]["statut"], "analysee")
+        self.assertEqual(etat["sessions"][SESSION_B]["statut"], "sans_cible")
+        self.assertEqual(etat["sessions"][SESSION_C]["statut"], "analysee")
+        self.assertEqual(len(etat["exportes"]), 4)
+
+        second = self.lancer()
+        self.assertEqual(second["code"], 0, second["stderr"])
+        self.assertEqual(len(self.appels_copilot()), 2)
+        self.assertEqual(nb_logs(self.collecteur), 4)
+        self.assertEqual(list((self.etat / "file").glob("*.json")), [])
+
+    def test_identifiants_de_findings_stables(self):
+        def identifiants(charges):
+            return sorted(a["value"]["stringValue"] for c in charges
+                          for log in c["resourceLogs"][0]["scopeLogs"][0]["logRecords"]
+                          for a in log["attributes"] if a["key"] == "session_retro.id_finding")
+
+        self.lancer()
+        premiers = self.collecteur.charges()
+        ids = identifiants(premiers)
+        self.assertEqual(len(ids), len(set(ids)))
+        shutil.rmtree(self.etat)  # état perdu : la réanalyse redonne les mêmes identifiants
+        self.lancer()
+        self.assertEqual(identifiants(self.collecteur.charges()[len(premiers):]), ids)
+
+    def test_hors_ligne_puis_reprise(self):
+        with mock.patch.dict(os.environ, {"SESSION_RETRO_OTLP_ENDPOINT": port_ferme()}):
+            resultat = self.lancer()
+        self.assertEqual(resultat["code"], 0, resultat["stderr"])
+        self.assertIn("export reporté", resultat["stderr"])
+        self.assertEqual(len(list((self.etat / "file").glob("*.json"))), 2)
+        self.assertEqual(self.etat_json()["sessions"][SESSION_A]["statut"], "analysee")
+        self.assertEqual(self.etat_json()["exportes"], {})
+
+        reprise = self.lancer()
+        self.assertEqual(reprise["code"], 0, reprise["stderr"])
+        self.assertEqual(len(self.appels_copilot()), 2)  # pas de nouvelle analyse
+        self.assertEqual(nb_logs(self.collecteur), 4)
+        self.assertEqual(list((self.etat / "file").glob("*.json")), [])
+
+        self.lancer()
+        self.assertEqual(nb_logs(self.collecteur), 4)
+
+    def test_erreur_serveur_temporaire_reprise(self):
+        self.collecteur.codes = [503, 503]
+        resultat = self.lancer()
+        self.assertEqual(resultat["code"], 0, resultat["stderr"])
+        self.assertEqual(nb_logs(self.collecteur), 2 * 2 + 4)  # deux tentatives refusées, puis tout passe
+        self.assertEqual(list((self.etat / "file").glob("*.json")), [])
+
+    def test_charge_refusee_mise_de_cote(self):
+        self.collecteur.codes = [400]
+        self.lancer()
+        self.assertEqual(len(list((self.etat / "rejets").glob("*.json"))), 1)
+        self.assertEqual(list((self.etat / "file").glob("*.json")), [])
+
+    def test_dry_run_ne_marque_ni_n_envoie(self):
+        resultat = self.lancer("--dry-run")
+        self.assertEqual(resultat["code"], 0, resultat["stderr"])
+        self.assertEqual(self.collecteur.requetes, [])
+        etat = self.etat_json()
+        self.assertEqual(etat["sessions"], {})
+        self.assertEqual(etat["exportes"], {})
+        self.assertEqual(len(etat["analyses"]), 2)  # sessions d'analyse créées : à exclure plus tard
+        self.lancer()
+        self.assertEqual(nb_logs(self.collecteur), 4)
+
+    def test_plafond_de_sessions(self):
+        self.lancer("--max-sessions", "1")
+        self.assertEqual(len(self.appels_copilot()), 1)
+        self.lancer("--max-sessions", "1")
+        self.assertEqual(len(self.appels_copilot()), 2)
+        self.lancer("--max-sessions", "1")
+        self.assertEqual(len(self.appels_copilot()), 2)
+
+    def test_plafond_de_tokens(self):
+        resultat = self.lancer("--max-tokens", "100")
+        self.assertEqual(self.appels_copilot(), [])
+        self.assertIn("plafond de tokens", resultat["stderr"])
+        self.assertNotIn(SESSION_A, self.etat_json()["sessions"])
+
+    def test_verrou(self):
+        self.etat.mkdir(parents=True, exist_ok=True)
+        with open(self.etat / "session-retro.lock", "a+") as verrou:
+            fcntl.flock(verrou.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            resultat = self.lancer()
+        self.assertEqual(resultat["code"], 0)
+        self.assertIn("autre exécution", resultat["stderr"])
+        self.assertEqual(self.appels_copilot(), [])
+
+    def test_session_d_analyse_exclue(self):
+        identifiant = "44444444-4444-4444-8444-444444444444"
+        dossier = self.racine / "session-state" / identifiant
+        dossier.mkdir(parents=True)
+        travail = self.etat / "travail" / identifiant
+        evenements = [
+            {"type": "session.start", "timestamp": "2026-11-02T10:00:00Z", "id": "1", "parentId": None,
+             "data": {"sessionId": identifiant, "startTime": "2026-11-02T10:00:00Z", "context": {"cwd": str(travail)}}},
+            {"type": "skill.invoked", "timestamp": "2026-11-02T10:00:01Z", "id": "2", "parentId": "1",
+             "data": {"name": "explore", "path": "", "content": "x"}},
+            {"type": "session.shutdown", "timestamp": "2026-11-02T10:00:02Z", "id": "3", "parentId": "2",
+             "data": {"shutdownType": "routine"}},
+        ]
+        (dossier / "events.jsonl").write_text("\n".join(json.dumps(e) for e in evenements) + "\n", encoding="utf-8")
+        self.lancer()
+        self.assertEqual(len(self.appels_copilot()), 2)
+        etat = self.etat_json()
+        self.assertIn(identifiant, etat["analyses"])
+        self.assertNotIn(identifiant, etat["sessions"])
+
+    def test_session_en_cours_ignoree(self):
+        identifiant = "55555555-5555-4555-8555-555555555555"
+        dossier = self.racine / "session-state" / identifiant
+        dossier.mkdir(parents=True)
+        maintenant = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        evenements = [
+            {"type": "session.start", "timestamp": maintenant, "id": "1", "parentId": None,
+             "data": {"sessionId": identifiant, "startTime": maintenant}},
+            {"type": "skill.invoked", "timestamp": maintenant, "id": "2", "parentId": "1",
+             "data": {"name": "pr-stack", "path": "", "content": "x"}},
+        ]
+        (dossier / "events.jsonl").write_text("\n".join(json.dumps(e) for e in evenements) + "\n", encoding="utf-8")
+        self.lancer()
+        self.assertNotIn(identifiant, self.etat_json()["sessions"])
+        self.assertEqual(self.etat_json()["derniere_execution"]["bilan"]["sessions_en_cours"], 1)
+
+    def test_statut(self):
+        self.lancer()
+        resultat = self.lancer("--status")
+        self.assertEqual(resultat["code"], 0)
+        self.assertIn("analysee 2", resultat["stdout"])
+        self.assertIn("Findings acceptés par le collecteur : 4", resultat["stdout"])
+        self.assertNotIn("/v1/logs", resultat["stdout"])  # l'hôte seulement
+
+
+class TestEchecs(TestAvecEnvironnement):
+    mode_copilot = "prose"
+
+    def test_sortie_malformee_puis_abandon(self):
+        with mock.patch.dict(os.environ, {"SESSION_RETRO_MAX_TENTATIVES_ANALYSE": "2"}):
+            self.lancer()
+            etat = self.etat_json()
+            self.assertEqual(etat["sessions"][SESSION_A], {**etat["sessions"][SESSION_A], "statut": "echec", "tentatives": 1})
+            self.lancer()
+            self.assertEqual(self.etat_json()["sessions"][SESSION_A]["statut"], "abandonnee")
+            appels = len(self.appels_copilot())
+            self.lancer()
+            self.assertEqual(len(self.appels_copilot()), appels)
+        self.assertEqual(list((self.etat / "file").glob("*.json")), [])
+
+
+class TestCopilotEnEchec(TestAvecEnvironnement):
+    mode_copilot = "echec"
+
+    def test_code_de_sortie_non_nul(self):
+        resultat = self.lancer()
+        self.assertEqual(resultat["code"], 0)
+        self.assertIn("code 1", resultat["stderr"])
+        self.assertEqual(self.etat_json()["sessions"][SESSION_A]["statut"], "echec")
+
+
+class TestSansCle(TestAvecEnvironnement):
+    def test_cle_absente(self):
+        os.remove(self.env["SESSION_RETRO_HMAC_KEY_FILE"])
+        resultat = self.lancer()
+        self.assertEqual(resultat["code"], 2)
+        self.assertIn("install.sh", resultat["stderr"])
+
+
+if __name__ == "__main__":
+    unittest.main()

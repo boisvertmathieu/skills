@@ -1,0 +1,184 @@
+"""Configuration de session-retro.
+
+La configuration vient, par ordre de priorité :
+1. des variables d'environnement SESSION_RETRO_* ;
+2. du fichier ~/.config/session-retro/config.env (format CLE=valeur, lu sans
+   l'exécuter : aucune substitution de shell) ;
+3. des valeurs par défaut ci-dessous.
+
+Les secrets (en-têtes d'authentification OTLP, clé HMAC) vivent dans des
+fichiers en mode 600, jamais dans le dépôt.
+"""
+from __future__ import annotations
+
+import os
+import stat
+import sys
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Dict, List, Optional
+
+VERSION = "1.0.0"
+DOSSIER_SKILL = Path(__file__).resolve().parent.parent
+
+
+def _xdg(variable: str, defaut: str) -> Path:
+    valeur = os.environ.get(variable)
+    return Path(valeur) if valeur else Path.home() / defaut
+
+
+DOSSIER_CONFIG = _xdg("XDG_CONFIG_HOME", ".config") / "session-retro"
+DOSSIER_ETAT = _xdg("XDG_STATE_HOME", ".local/state") / "session-retro"
+
+DEFAUTS: Dict[str, str] = {
+    # Export OTLP/HTTP (encodage JSON). Valeurs fictives à remplacer.
+    "SESSION_RETRO_OTLP_ENDPOINT": "https://otlp.example.invalid:4318",
+    "SESSION_RETRO_OTLP_HEADERS_FILE": str(DOSSIER_CONFIG / "otlp-headers"),
+    "SESSION_RETRO_OTLP_CA_FILE": "",
+    "SESSION_RETRO_OTLP_TIMEOUT_S": "10",
+    "SESSION_RETRO_OTLP_TENTATIVES": "4",
+    "SESSION_RETRO_OTLP_COMPRESSION": "none",
+    "SESSION_RETRO_SERVICE_NAME": "session-retro",
+    # Pseudonymisation.
+    "SESSION_RETRO_HMAC_KEY_FILE": str(DOSSIER_CONFIG / "hmac.key"),
+    "SESSION_RETRO_DEV_ID_SOURCE": "git-email",
+    "SESSION_RETRO_NOMS_AUTORISES_FILE": str(DOSSIER_CONFIG / "noms-autorises.txt"),
+    # Copilot CLI.
+    "SESSION_RETRO_COPILOT_BIN": "copilot",
+    "SESSION_RETRO_COPILOT_HOME": "",
+    "SESSION_RETRO_MODEL": "fusion",
+    "SESSION_RETRO_FUSION_TIER": "standard",
+    "SESSION_RETRO_LLM_TIMEOUT_S": "600",
+    # Plafonds.
+    "SESSION_RETRO_MAX_SESSIONS": "20",
+    "SESSION_RETRO_MAX_TOKENS_RUN": "150000",
+    "SESSION_RETRO_MAX_TOKENS_SESSION": "20000",
+    "SESSION_RETRO_LOOKBACK_DAYS": "14",
+    "SESSION_RETRO_IDLE_HOURS": "24",
+    "SESSION_RETRO_MAX_TENTATIVES_ANALYSE": "3",
+    # Contenu envoyé au modèle local : 1 = résumé + courts extraits nettoyés,
+    # 0 = résumé déterministe seulement (aucun texte de la session).
+    "SESSION_RETRO_EXCERPTS": "1",
+    # File locale d'export hors ligne.
+    "SESSION_RETRO_QUEUE_MAX_FILES": "500",
+    "SESSION_RETRO_QUEUE_MAX_DAYS": "30",
+    "SESSION_RETRO_STATE_DIR": str(DOSSIER_ETAT),
+}
+
+
+def lire_fichier_env(chemin: Path) -> Dict[str, str]:
+    """Lit un fichier CLE=valeur. Les lignes vides et les commentaires (#) sont ignorés.
+
+    Les guillemets entourant une valeur sont retirés. Rien n'est interprété.
+    """
+    valeurs: Dict[str, str] = {}
+    if not chemin.is_file():
+        return valeurs
+    for ligne in chemin.read_text(encoding="utf-8").splitlines():
+        ligne = ligne.strip()
+        if not ligne or ligne.startswith("#") or "=" not in ligne:
+            continue
+        cle, valeur = ligne.split("=", 1)
+        cle, valeur = cle.strip(), valeur.strip()
+        if cle.startswith("export "):
+            cle = cle[len("export "):].strip()
+        if len(valeur) >= 2 and valeur[0] == valeur[-1] and valeur[0] in "\"'":
+            valeur = valeur[1:-1]
+        valeurs[cle] = valeur
+    return valeurs
+
+
+def verifier_permissions(chemin: Path) -> Optional[str]:
+    """Avertissement si un fichier secret est lisible par le groupe ou les autres."""
+    try:
+        mode = chemin.stat().st_mode
+    except OSError:
+        return None
+    if mode & (stat.S_IRWXG | stat.S_IRWXO):
+        return f"{chemin} est lisible par d'autres utilisateurs : chmod 600 {chemin}"
+    return None
+
+
+@dataclass
+class Config:
+    valeurs: Dict[str, str]
+    avertissements: List[str] = field(default_factory=list)
+
+    def texte(self, cle: str) -> str:
+        return self.valeurs.get(cle, DEFAUTS.get(cle, ""))
+
+    def entier(self, cle: str) -> int:
+        try:
+            return int(self.texte(cle))
+        except ValueError:
+            return int(DEFAUTS[cle])
+
+    def chemin(self, cle: str) -> Path:
+        return Path(os.path.expanduser(self.texte(cle)))
+
+    @property
+    def dossier_etat(self) -> Path:
+        return self.chemin("SESSION_RETRO_STATE_DIR")
+
+    @property
+    def extraits(self) -> bool:
+        return self.texte("SESSION_RETRO_EXCERPTS").strip() not in ("0", "false", "non", "")
+
+    def endpoint_logs(self) -> str:
+        base = self.texte("SESSION_RETRO_OTLP_ENDPOINT").rstrip("/")
+        return base if base.endswith("/v1/logs") else base + "/v1/logs"
+
+    def entetes_otlp(self) -> Dict[str, str]:
+        """En-têtes HTTP de l'export : fichier d'en-têtes, sinon OTEL_EXPORTER_OTLP_HEADERS."""
+        brut = ""
+        fichier = self.chemin("SESSION_RETRO_OTLP_HEADERS_FILE")
+        if fichier.is_file():
+            alerte = verifier_permissions(fichier)
+            if alerte:
+                self.avertissements.append(alerte)
+            brut = ",".join(
+                ligne.strip()
+                for ligne in fichier.read_text(encoding="utf-8").splitlines()
+                if ligne.strip() and not ligne.strip().startswith("#")
+            )
+        elif os.environ.get("OTEL_EXPORTER_OTLP_HEADERS"):
+            brut = os.environ["OTEL_EXPORTER_OTLP_HEADERS"]
+        entetes: Dict[str, str] = {}
+        for paire in brut.split(","):
+            if "=" in paire:
+                nom, valeur = paire.split("=", 1)
+                if nom.strip():
+                    entetes[nom.strip()] = valeur.strip()
+        return entetes
+
+    def noms_autorises(self) -> List[str]:
+        """Liste fermée des noms d'agents et de skills qui peuvent sortir en clair."""
+        noms: List[str] = []
+        for chemin in (DOSSIER_SKILL / "config" / "noms-autorises.txt", self.chemin("SESSION_RETRO_NOMS_AUTORISES_FILE")):
+            if chemin.is_file():
+                for ligne in chemin.read_text(encoding="utf-8").splitlines():
+                    ligne = ligne.split("#", 1)[0].strip().lower()
+                    if ligne:
+                        noms.append(ligne)
+        return sorted(set(noms))
+
+
+def charger(fichier: Optional[Path] = None) -> Config:
+    fichier = fichier or Path(os.environ.get("SESSION_RETRO_CONFIG", DOSSIER_CONFIG / "config.env"))
+    valeurs = dict(DEFAUTS)
+    valeurs.update(lire_fichier_env(Path(fichier)))
+    for cle in DEFAUTS:
+        if cle in os.environ:
+            valeurs[cle] = os.environ[cle]
+    config = Config(valeurs)
+    if "example.invalid" in config.texte("SESSION_RETRO_OTLP_ENDPOINT"):
+        config.avertissements.append(
+            "SESSION_RETRO_OTLP_ENDPOINT est encore la valeur fictive : l'export ira dans la file locale."
+        )
+    return config
+
+
+def avertir(config: Config) -> None:
+    for message in config.avertissements:
+        print(f"avertissement : {message}", file=sys.stderr)
+    config.avertissements.clear()
