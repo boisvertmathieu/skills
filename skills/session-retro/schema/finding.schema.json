@@ -1,0 +1,119 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/boisvertmathieu/skills/blob/main/skills/session-retro/schema/finding.schema.json",
+  "title": "Constat session-retro",
+  "description": "Un constat (finding) sur une cible (agent ou skill) d'une session Copilot CLI. Ne contient que des énumérations fermées, des nombres, des booléens, des dates et des pseudonymes HMAC. $defs/reponse_modele décrit la seule sortie permise au modèle.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["version_schema", "id_finding", "session", "dev", "equipe", "debut_session", "fin_session",
+               "date_analyse", "version_copilot", "version_skill", "cible", "type", "categorie", "suggestions",
+               "severite", "confiance", "indices", "compteurs"],
+  "properties": {
+    "version_schema": {"const": "1.0"},
+    "id_finding": {"$ref": "#/$defs/pseudonyme"},
+    "session": {"$ref": "#/$defs/pseudonyme"},
+    "dev": {"$ref": "#/$defs/pseudonyme"},
+    "equipe": {"$ref": "#/$defs/code_equipe"},
+    "debut_session": {"$ref": "#/$defs/date"},
+    "fin_session": {"$ref": "#/$defs/date"},
+    "date_analyse": {"$ref": "#/$defs/date"},
+    "version_copilot": {"type": ["string", "null"], "pattern": "^[0-9]{1,4}\\.[0-9]{1,4}\\.[0-9]{1,6}$"},
+    "version_skill": {"type": "string", "pattern": "^[0-9]{1,4}\\.[0-9]{1,4}\\.[0-9]{1,6}$"},
+    "cible": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type", "nom", "sha256", "sha_statut", "origine", "declencheur"],
+      "properties": {
+        "type": {"$ref": "#/$defs/type_cible"},
+        "nom": {"$ref": "#/$defs/nom_cible"},
+        "sha256": {"type": ["string", "null"], "pattern": "^[0-9a-f]{64}$"},
+        "sha_statut": {"$ref": "#/$defs/sha_statut"},
+        "origine": {"$ref": "#/$defs/origine"},
+        "declencheur": {"$ref": "#/$defs/declencheur"}
+      }
+    },
+    "type": {"$ref": "#/$defs/type_constat"},
+    "categorie": {"$ref": "#/$defs/categorie"},
+    "suggestions": {"$ref": "#/$defs/suggestions"},
+    "severite": {"$ref": "#/$defs/severite"},
+    "confiance": {"$ref": "#/$defs/confiance"},
+    "indices": {"type": "array", "maxItems": 20, "uniqueItems": true, "items": {"$ref": "#/$defs/indice_cible"}},
+    "compteurs": {"$ref": "#/$defs/compteurs"}
+  },
+  "$defs": {
+    "pseudonyme": {"type": "string", "pattern": "^[0-9a-f]{32}$", "description": "HMAC-SHA256 tronqué (128 bits), clé locale au poste."},
+    "date": {"type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$"},
+    "code_equipe": {"type": "string", "pattern": "^[a-z][a-z0-9-]{1,31}$", "description": "Code d'équipe ; la liste fermée des équipes permises est dans la configuration et vérifiée à l'exécution."},
+    "nom_cible": {"type": "string", "pattern": "^[a-z0-9][a-z0-9._:-]{0,63}$", "description": "Nom du catalogue configuré, « principal » (agent par défaut) ou « hors_catalogue ». Vérifié à l'exécution contre le catalogue."},
+    "type_cible": {"enum": ["agent", "skill"]},
+    "sha_statut": {"enum": ["contenu_session", "fichier_actuel", "integre", "introuvable"]},
+    "origine": {"enum": ["personnel", "projet", "plugin", "integre", "mcp", "autre", "inconnue"]},
+    "declencheur": {"enum": ["utilisateur", "agent", "contexte", "delegation", "selection", "defaut", "inconnu"]},
+    "type_constat": {"enum": ["erreur", "bon_coup", "amelioration"]},
+    "categorie": {"enum": ["instructions", "outils", "permissions", "contexte", "delegation", "validation", "performance", "interaction"]},
+    "severite": {"enum": ["info", "faible", "moyenne", "elevee", "critique"]},
+    "confiance": {"type": "number", "minimum": 0, "maximum": 1},
+    "code_suggestion": {"enum": [
+      "PRECISER_DESCRIPTION", "AJOUTER_EXEMPLE", "AJOUTER_CRITERE_ARRET", "CLARIFIER_FORMAT_SORTIE", "DECOUPER_RESPONSABILITES",
+      "RESTREINDRE_OUTILS", "AUTORISER_OUTIL_REQUIS", "FOURNIR_SCRIPT_DETERMINISTE", "DOCUMENTER_GESTION_ERREURS", "VERIFIER_PREREQUIS",
+      "PREAUTORISER_COMMANDE_SURE", "REDUIRE_PERMISSIONS_DEMANDEES",
+      "AJOUTER_CONTEXTE_PROJET", "CHARGER_REFERENCES_A_LA_DEMANDE", "REDUIRE_CONTEXTE",
+      "DELEGUER_A_SOUS_AGENT", "EVITER_DELEGATION", "PRECISER_CONTRAT_SOUS_AGENT",
+      "AJOUTER_VALIDATION_SORTIE", "EXECUTER_TESTS_AVANT_FIN",
+      "CHOISIR_MODELE_ADAPTE", "LIMITER_ITERATIONS",
+      "DEMANDER_CLARIFICATION_TOT", "REDUIRE_QUESTIONS",
+      "CONSERVER_PRATIQUE", "PARTAGER_PRATIQUE"
+    ]},
+    "suggestions": {"type": "array", "minItems": 1, "maxItems": 3, "uniqueItems": true, "items": {"$ref": "#/$defs/code_suggestion"}},
+    "indice_cible": {"enum": [
+      "AUCUN_OUTIL", "CORRECTION_UTILISATEUR", "DUREE_ELEVEE", "ECHECS_REPETES", "INTERRUPTION_UTILISATEUR",
+      "INVOCATION_ANNULEE", "INVOCATION_ECHOUEE", "PERMISSION_REFUSEE", "PREMIER_ESSAI", "RELANCES_MULTIPLES",
+      "SANS_ECHEC", "TAUX_ECHEC_ELEVE", "TOKENS_ELEVES"
+    ]},
+    "compteur": {"type": "integer", "minimum": 0, "maximum": 1000000000000},
+    "compteurs": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["invocations", "appels_outils", "echecs_outils", "permissions_demandees", "permissions_refusees",
+                   "relances_apres_echec", "echecs_consecutifs_max", "corrections_utilisateur", "interruptions",
+                   "duree_ms", "tokens", "tours_utilisateur_session", "compactions_session"],
+      "properties": {
+        "invocations": {"$ref": "#/$defs/compteur"},
+        "appels_outils": {"$ref": "#/$defs/compteur"},
+        "echecs_outils": {"$ref": "#/$defs/compteur"},
+        "permissions_demandees": {"$ref": "#/$defs/compteur"},
+        "permissions_refusees": {"$ref": "#/$defs/compteur"},
+        "relances_apres_echec": {"$ref": "#/$defs/compteur"},
+        "echecs_consecutifs_max": {"$ref": "#/$defs/compteur"},
+        "corrections_utilisateur": {"$ref": "#/$defs/compteur"},
+        "interruptions": {"$ref": "#/$defs/compteur"},
+        "duree_ms": {"$ref": "#/$defs/compteur"},
+        "tokens": {"$ref": "#/$defs/compteur"},
+        "tours_utilisateur_session": {"$ref": "#/$defs/compteur"},
+        "compactions_session": {"$ref": "#/$defs/compteur"}
+      }
+    },
+    "jugement": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["cible_id", "type", "categorie", "suggestions", "severite", "confiance"],
+      "properties": {
+        "cible_id": {"type": "string", "pattern": "^c[1-9][0-9]?$"},
+        "type": {"$ref": "#/$defs/type_constat"},
+        "categorie": {"$ref": "#/$defs/categorie"},
+        "suggestions": {"$ref": "#/$defs/suggestions"},
+        "severite": {"$ref": "#/$defs/severite"},
+        "confiance": {"$ref": "#/$defs/confiance"}
+      }
+    },
+    "reponse_modele": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["version", "findings"],
+      "properties": {
+        "version": {"const": "1.0"},
+        "findings": {"type": "array", "maxItems": 12, "items": {"$ref": "#/$defs/jugement"}}
+      }
+    }
+  }
+}

@@ -1,0 +1,88 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/boisvertmathieu/skills/blob/main/skills/session-retro/schema/dossier.schema.json",
+  "title": "Dossier de session remis au modèle",
+  "description": "Seule donnée de session envoyée au modèle par `copilot -p`. Aucun texte, nom, chemin ni identifiant : des énumérations fermées, des nombres et des identifiants locaux c1..c12.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["version", "session", "cibles"],
+  "properties": {
+    "version": {"const": "1.0"},
+    "session": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["duree_ms", "tours_utilisateur", "corrections_utilisateur", "interruptions", "compactions",
+                   "echecs_modele", "erreurs", "fin", "tache", "tokens", "indices"],
+      "properties": {
+        "duree_ms": {"$ref": "#/$defs/compteur"},
+        "tours_utilisateur": {"$ref": "#/$defs/compteur"},
+        "corrections_utilisateur": {"$ref": "#/$defs/compteur"},
+        "interruptions": {"$ref": "#/$defs/compteur"},
+        "compactions": {"$ref": "#/$defs/compteur"},
+        "echecs_modele": {"$ref": "#/$defs/compteur"},
+        "erreurs": {"$ref": "#/$defs/erreurs"},
+        "fin": {"enum": ["normale", "erreur", "inconnue"]},
+        "tache": {"enum": ["completee", "continuer", "bloquee", "inconnue"]},
+        "tokens": {"$ref": "#/$defs/compteur"},
+        "indices": {"type": "array", "maxItems": 10, "uniqueItems": true,
+                    "items": {"enum": ["ERREUR_SESSION", "FIN_ANORMALE", "TACHE_BLOQUEE", "COMPACTION", "INTERRUPTION"]}}
+      }
+    },
+    "cibles": {"type": "array", "maxItems": 12, "items": {"$ref": "#/$defs/cible"}}
+  },
+  "$defs": {
+    "compteur": {"type": "integer", "minimum": 0, "maximum": 1000000000000},
+    "erreurs": {
+      "type": "object",
+      "maxProperties": 10,
+      "propertyNames": {"enum": ["permission_refusee", "introuvable", "delai_depasse", "syntaxe", "commande_echouee",
+                                 "reseau", "limite_taux", "contexte_depasse", "annule", "autre"]},
+      "additionalProperties": {"$ref": "#/$defs/compteur"}
+    },
+    "outil": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["appels", "echecs"],
+      "properties": {"appels": {"$ref": "#/$defs/compteur"}, "echecs": {"$ref": "#/$defs/compteur"}}
+    },
+    "cible": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["cible_id", "type", "origine", "declencheur", "invocations", "appels_outils", "echecs_outils",
+                   "outils", "erreurs", "permissions_demandees", "permissions_refusees", "relances_apres_echec",
+                   "echecs_consecutifs_max", "corrections_utilisateur", "interruptions", "duree_ms", "tokens",
+                   "issue", "dernier_outil", "indices"],
+      "properties": {
+        "cible_id": {"type": "string", "pattern": "^c[1-9][0-9]?$"},
+        "type": {"enum": ["agent", "skill"]},
+        "origine": {"enum": ["personnel", "projet", "plugin", "integre", "mcp", "autre", "inconnue"]},
+        "declencheur": {"enum": ["utilisateur", "agent", "contexte", "delegation", "selection", "defaut", "inconnu"]},
+        "invocations": {"$ref": "#/$defs/compteur"},
+        "appels_outils": {"$ref": "#/$defs/compteur"},
+        "echecs_outils": {"$ref": "#/$defs/compteur"},
+        "outils": {
+          "type": "object",
+          "maxProperties": 12,
+          "propertyNames": {"enum": ["shell", "lecture", "ecriture", "recherche", "web", "delegation", "skill",
+                                     "interaction", "suivi", "memoire", "mcp", "autre"]},
+          "additionalProperties": {"$ref": "#/$defs/outil"}
+        },
+        "erreurs": {"$ref": "#/$defs/erreurs"},
+        "permissions_demandees": {"$ref": "#/$defs/compteur"},
+        "permissions_refusees": {"$ref": "#/$defs/compteur"},
+        "relances_apres_echec": {"$ref": "#/$defs/compteur"},
+        "echecs_consecutifs_max": {"$ref": "#/$defs/compteur"},
+        "corrections_utilisateur": {"$ref": "#/$defs/compteur"},
+        "interruptions": {"$ref": "#/$defs/compteur"},
+        "duree_ms": {"$ref": "#/$defs/compteur"},
+        "tokens": {"$ref": "#/$defs/compteur"},
+        "issue": {"enum": ["reussite", "echec", "annule", "inconnue"]},
+        "dernier_outil": {"enum": ["succes", "echec", "aucun"]},
+        "indices": {"type": "array", "maxItems": 20, "uniqueItems": true, "items": {"enum": [
+          "AUCUN_OUTIL", "CORRECTION_UTILISATEUR", "DUREE_ELEVEE", "ECHECS_REPETES", "INTERRUPTION_UTILISATEUR",
+          "INVOCATION_ANNULEE", "INVOCATION_ECHOUEE", "PERMISSION_REFUSEE", "PREMIER_ESSAI", "RELANCES_MULTIPLES",
+          "SANS_ECHEC", "TAUX_ECHEC_ELEVE", "TOKENS_ELEVES"]}}
+      }
+    }
+  }
+}

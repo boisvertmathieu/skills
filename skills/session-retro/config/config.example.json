@@ -1,0 +1,47 @@
+{
+  "_commentaire": "Copié vers ~/.config/session-retro/config.json par install.sh. Les clés qui commencent par « _ » sont ignorées. Valeurs marquées À VALIDER : à confirmer pour vos postes.",
+  "equipe": "a-valider",
+  "equipes": ["a-valider"],
+  "_equipes": "À VALIDER : liste fermée des codes d'équipe ([a-z][a-z0-9-]{1,31}). « equipe » doit en faire partie.",
+  "otlp": {
+    "endpoint": "",
+    "_endpoint": "À VALIDER : URL complète du récepteur, par exemple https://collecteur.exemple/v1/logs. Vide = les constats restent en file locale.",
+    "encodage": "json",
+    "gzip": true,
+    "entete_auth": "Authorization",
+    "prefixe_auth": "Bearer ",
+    "fichier_jeton": "~/.config/session-retro/jeton",
+    "delai_s": 15,
+    "tentatives": 4,
+    "ca_bundle": null,
+    "autoriser_http": false
+  },
+  "modele": {
+    "commande": ["copilot"],
+    "nom": null,
+    "_nom": "À VALIDER : modèle passé à --model. null = modèle par défaut de Copilot CLI. Préférez un modèle inclus (sans requêtes premium).",
+    "delai_s": 240,
+    "tentatives_par_session": 2
+  },
+  "plafonds": {
+    "sessions_par_execution": 10,
+    "tokens_par_execution": 150000,
+    "tokens_par_session": 20000
+  },
+  "sessions": {
+    "copilot_home": null,
+    "inactivite_heures": 4,
+    "age_max_jours": 14,
+    "inclure_agent_principal": true
+  },
+  "catalogue": {
+    "agents": [],
+    "skills": [],
+    "agents_integres": ["explore", "task", "general-purpose", "code-review"],
+    "_catalogue": "Seuls ces noms (plus « principal ») sortent du poste ; tout autre agent ou skill est envoyé comme « hors_catalogue » avec son empreinte SHA-256. agents_integres : À VALIDER selon votre version de Copilot CLI."
+  },
+  "file_attente": {
+    "lots_max": 500,
+    "age_max_jours": 30
+  }
+}

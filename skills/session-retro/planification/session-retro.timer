@@ -1,0 +1,12 @@
+[Unit]
+Description=Minuteur quotidien de session-retro
+
+[Timer]
+OnCalendar=*-*-* @HEURE@:00
+RandomizedDelaySec=20min
+# Rattrape l'exécution manquée au prochain démarrage de WSL.
+Persistent=true
+Unit=session-retro.service
+
+[Install]
+WantedBy=timers.target

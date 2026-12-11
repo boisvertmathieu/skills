@@ -8,6 +8,7 @@ Collection personnelle de skills pour agents IA. Les skills suivent le format ou
 |---|---|
 | [`qa-test-cases`](skills/qa-test-cases/SKILL.md) | Analyse les modifications courantes d'un dépôt git et extrait, comme un analyste QA, tous les cas de tests pertinents dans un JSON structuré et validé, prêt à être transformé en collection Postman ou en scénarios Gherkin. |
 | [`rapport-observation-pdf`](skills/rapport-observation-pdf/SKILL.md) | Transforme le résultat d'une investigation sur des plateformes de surveillance (Dynatrace, Splunk…) en rapport d'observation PDF lisible par un gestionnaire et partageable dans Teams. La structure s'adapte à la situation (plan, concepts clés, sections personnalisées) ; masquage des données sensibles et carte adaptative Teams facultative. |
+| [`session-retro`](skills/session-retro/SKILL.md) | Rétrospective quotidienne des sessions GitHub Copilot CLI terminées : pour chaque agent ou skill utilisé, classe ce qui s'est passé (erreur, bon coup, amélioration) avec des codes de suggestion d'un catalogue fermé, puis envoie les constats en logs OTLP. Métadonnées seulement : aucun texte de session ne quitte le poste, identifiants pseudonymisés en HMAC. |
 
 ## Installation
 
@@ -80,6 +81,18 @@ python3 skills/rapport-observation-pdf/scripts/generer_rapport.py rapport.json -
 ```
 
 Prérequis : `python3` ; pour le PDF, WeasyPrint (`pip install weasyprint`), Chrome, Chromium ou Edge, ou wkhtmltopdf. Sans moteur PDF, `--html-seulement` produit un HTML autonome imprimable depuis un navigateur.
+
+## Utilisation de `session-retro`
+
+Ce skill s'installe sur chaque poste (WSL ou Linux) avec un script, puis tourne seul une fois par jour :
+
+```bash
+./skills/session-retro/install.sh --equipe <code> --equipes <codes> --endpoint <url>/v1/logs --demander-jeton
+```
+
+Ce qui est collecté et ce qui ne l'est pas, la configuration, la planification (timer systemd utilisateur ou tâche Windows) et un texte de transparence pour les devs sont décrits dans [`skills/session-retro/README.md`](skills/session-retro/README.md).
+
+Prérequis : GitHub Copilot CLI, `python3` 3.10+ (bibliothèque standard uniquement), `flock`.
 
 ## Structure du dépôt
 

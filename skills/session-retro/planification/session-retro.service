@@ -1,0 +1,12 @@
+[Unit]
+Description=Rétro quotidienne des sessions Copilot CLI (session-retro)
+Documentation=file://@SKILL_DIR@/README.md
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=@SKILL_DIR@/scripts/lancer.sh
+Nice=10
+IOSchedulingClass=idle
+TimeoutStartSec=45min
