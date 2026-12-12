@@ -143,3 +143,103 @@ class TestPlanification(unittest.TestCase):
             )
             self.assertTrue(home.exists())
             self.assertIn("chemin non purgé par sécurité", resultat.stderr)
+
+    def test_bom_utf8_install_run_uninstall_tilde_extra_path_et_nvm_numerique(self):
+        with tempfile.TemporaryDirectory() as temp:
+            home = Path(temp)
+            # NVM avec v9 et v22 : install.sh doit choisir v22 et non v9.
+            for ver in ("v9.0.0", "v22.1.0"):
+                b = home / ".nvm" / "versions" / "node" / ver / "bin"
+                b.mkdir(parents=True)
+                for outil in ("copilot", "node"):
+                    p = b / outil
+                    p.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+                    p.chmod(0o700)
+            cfg_dir = home / ".config" / "session-retro"
+            cfg_dir.mkdir(parents=True)
+            cfg = cfg_dir / "config.env"
+            etat_perso = home / "etat-bom"
+            cfg.write_text(
+                "\ufeffSESSION_RETRO_COPILOT_BIN=copilot\n"
+                "SESSION_RETRO_STATE_DIR=~/etat-bom\n"
+                "SESSION_RETRO_EXTRA_PATH=~/extra-a:~/extra-b\n",
+                encoding="utf-8",
+            )
+            env = {"HOME": temp, "PATH": "/usr/bin:/bin", "LANG": "C.UTF-8"}
+            subprocess.run(
+                ["bash", str(DOSSIER_SKILL / "scripts/install.sh"), "--planificateur", "aucun"],
+                env=env, capture_output=True, text=True, check=True,
+            )
+            contenu = cfg.read_text(encoding="utf-8")
+            self.assertFalse(contenu.startswith("\ufeff"))
+            self.assertEqual(contenu.count("SESSION_RETRO_COPILOT_BIN="), 1)
+            self.assertIn(f"SESSION_RETRO_COPILOT_BIN={home}/.nvm/versions/node/v22.1.0/bin/copilot", contenu)
+            self.assertIn("~/extra-a:~/extra-b", contenu)
+
+            # run.sh doit développer ~ au début et après : dans SESSION_RETRO_EXTRA_PATH, même avec BOM.
+            (home / "extra-a").mkdir()
+            (home / "extra-b").mkdir()
+            faux_py = home / "extra-a" / "python3"
+            faux_py.write_text(
+                '#!/bin/sh\nprintf "%s|%s|%s\\n" "$SESSION_RETRO_LOCK_HELD" "$(command -v outil-b)" "$PATH"\n',
+                encoding="utf-8",
+            )
+            faux_py.chmod(0o700)
+            outil_b = home / "extra-b" / "outil-b"
+            outil_b.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+            outil_b.chmod(0o700)
+            cfg.write_text(
+                "\ufeffSESSION_RETRO_STATE_DIR=~/etat-bom\n"
+                "SESSION_RETRO_EXTRA_PATH=~/extra-a:~/extra-b\n",
+                encoding="utf-8",
+            )
+            run_env = dict(env)
+            run_env["SESSION_RETRO_CONFIG"] = str(cfg)
+            sortie_run = subprocess.run(
+                ["bash", str(DOSSIER_SKILL / "scripts/run.sh")],
+                env=run_env, capture_output=True, text=True, check=True,
+            )
+            verrou_lu, outil_b_lu, path_lu = sortie_run.stdout.strip().split("|", 2)
+            self.assertEqual(verrou_lu, "1")
+            self.assertEqual(outil_b_lu, str(outil_b))
+            self.assertTrue((etat_perso / "session-retro.lock").exists())
+            self.assertTrue(path_lu.startswith(f"{home}/extra-a:{home}/extra-b:"))
+            self.assertNotIn("~", path_lu)
+
+            # uninstall.sh --purger doit lire SESSION_RETRO_STATE_DIR même avec BOM en tête de config.env.
+            etat_perso.mkdir(exist_ok=True)
+            (etat_perso / "state.json").write_text("{}", encoding="utf-8")
+            subprocess.run(
+                ["bash", str(DOSSIER_SKILL / "scripts/uninstall.sh"), "--purger"],
+                env=env, capture_output=True, text=True, check=True,
+            )
+            self.assertFalse(etat_perso.exists())
+
+    def test_install_cle_hmac_validee_et_mise_shims_detecte(self):
+        with tempfile.TemporaryDirectory() as temp:
+            home = Path(temp)
+            mise = home / ".local" / "share" / "mise" / "shims"
+            mise.mkdir(parents=True)
+            (mise / "copilot").write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+            (mise / "copilot").chmod(0o700)
+            env = {"HOME": temp, "PATH": "/usr/bin:/bin", "LANG": "C.UTF-8"}
+
+            cle_courte = home / "courte.key"
+            cle_courte.write_text("trop-courte\n", encoding="utf-8")
+            echec = subprocess.run(
+                ["bash", str(DOSSIER_SKILL / "scripts/install.sh"), "--planificateur", "aucun", "--cle-hmac", str(cle_courte)],
+                env=env, capture_output=True, text=True,
+            )
+            self.assertNotEqual(echec.returncode, 0)
+            self.assertIn("32", echec.stderr)
+            self.assertFalse((home / ".config/session-retro/hmac.key").exists())
+
+            cle_ok = home / "ok.key"
+            cle_ok.write_text("\ufeff" + "a" * 32 + "\n", encoding="utf-8")
+            ok = subprocess.run(
+                ["bash", str(DOSSIER_SKILL / "scripts/install.sh"), "--planificateur", "aucun", "--cle-hmac", str(cle_ok)],
+                env=env, capture_output=True, text=True, check=True,
+            )
+            self.assertEqual(ok.returncode, 0)
+            cfg = (home / ".config/session-retro/config.env").read_text(encoding="utf-8")
+            self.assertIn(f"SESSION_RETRO_COPILOT_BIN={mise}/copilot", cfg)

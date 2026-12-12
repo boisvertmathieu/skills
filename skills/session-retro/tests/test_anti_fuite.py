@@ -262,16 +262,19 @@ class TestAntiFuite(TestAvecEnvironnement):
 
     def test_diagnostic_copilot_ferme_sans_echo_stderr(self):
         cas = [
-            (b"error: unknown option '--fusion-tier' secret=ghp_12345", "option CLI"),
-            (b"Not logged in: run copilot login (token=hunter2)", "authentification"),
-            (b"429 Too Many Requests for alice@example.com", "limite d'appels"),
-            (b"Error: unsupported model fusion for secret-org", "modèle indisponible"),
+            (b"error: unknown option '--fusion-tier' secret=ghp_12345", b"", "option CLI"),
+            (b"", b"flag provided but not defined: --fusion-tier token=hunter2", "option CLI"),
+            (b"Not logged in: run copilot login (token=hunter2)", b"", "authentification"),
+            (b"429 Too Many Requests for alice@example.com", b"", "limite d'appels"),
+            (b"Error: unsupported model fusion for secret-org", b"", "modèle indisponible"),
         ]
-        for brut, attendu in cas:
-            indice = llm._diagnostic_copilot(brut)
+        for err, out, attendu in cas:
+            indice = llm._diagnostic_copilot(err, out)
             self.assertIn(attendu, indice)
             for secret in ("ghp_", "hunter2", "alice@example.com", "secret-org"):
                 self.assertNotIn(secret, indice)
+        self.assertTrue(llm._option_fusion_inconnue(b"", b"unknown flag: --fusion-tier"))
+        self.assertTrue(llm._option_fusion_inconnue(b"flag provided but not defined: -fusion-tier --fusion-tier", b""))
 
     def test_delegation_wsl_filtre_variables(self):
         import session_retro
@@ -284,9 +287,13 @@ class TestAntiFuite(TestAvecEnvironnement):
                 "SESSION_RETRO_WSL_DISTRO": "Ubuntu",
                 "SESSION_RETRO_CONFIG": r"C:\Users\dev\config.env",
                 "SESSION_RETRO_COPILOT_HOME": "~/.copilot",
-                "WSLENV": "EXISTANT/u:OTEL_EXPORTER_OTLP_HEADERS",
+                "WSLENV": "EXISTANT/u:OTEL_EXPORTER_OTLP_HEADERS:SESSION_RETRO_CONFIG/p:SESSION_RETRO_WSL_DISTRO",
             })
-        self.assertIn("SESSION_RETRO_MODEL", env["WSLENV"].split(":"))
+        entrees_wsl = env["WSLENV"].split(":")
+        self.assertIn("EXISTANT/u", entrees_wsl)
+        self.assertIn("SESSION_RETRO_MODEL", entrees_wsl)
+        self.assertIn("SESSION_RETRO_CONFIG", entrees_wsl)
+        self.assertNotIn("SESSION_RETRO_CONFIG/p", entrees_wsl)
         self.assertNotIn("OTEL_EXPORTER_OTLP_HEADERS", env["WSLENV"])
         self.assertNotIn("SESSION_RETRO_WSL_DISTRO", env["WSLENV"])
         self.assertEqual(env["SESSION_RETRO_CONFIG"], "/mnt/c/Users/dev/config.env")

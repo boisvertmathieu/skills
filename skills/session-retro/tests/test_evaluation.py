@@ -62,3 +62,20 @@ class TestEvaluation(unittest.TestCase):
         for obtenus in ([cible, cible], [dict(cible, type="texte privé")], [dict(cible, cible="?")]):
             with self.assertRaisesRegex(ValueError, "^cas invalide à la ligne 1$"):
                 evaluer([json.dumps({"attendus": [], "obtenus": obtenus})])
+
+    def test_produire_corpus_avec_bom_utf8(self):
+        import tempfile
+
+        dossier = Path(__file__).resolve().parent
+        contenu = (dossier / "fixtures/annotations.jsonl").read_text(encoding="utf-8")
+        with tempfile.TemporaryDirectory() as temp:
+            ann = Path(temp) / "annotations-bom.jsonl"
+            ann.write_text("\ufeff" + contenu, encoding="utf-8")
+            reponse = subprocess.run(
+                [sys.executable, str(dossier / "produire_corpus.py"), str(ann)],
+                capture_output=True, text=True, check=True,
+                env={"PATH": os.environ["PATH"], "FAKE_COPILOT_MODE": "valide", "LANG": "C.UTF-8"},
+            )
+            lignes = reponse.stdout.splitlines()
+            self.assertEqual(len(lignes), 2)
+            self.assertEqual([json.loads(l)["statut"] for l in lignes], ["analysee", "analysee"])

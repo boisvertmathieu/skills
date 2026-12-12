@@ -46,10 +46,16 @@ trouver_binaire() {
   for dossier in \
     "$HOME/.local/bin" \
     "$HOME/.npm-global/bin" \
+    "$HOME/.npm-packages/bin" \
+    "$HOME/.npm/bin" \
     "$HOME/bin" \
     "$HOME/.volta/bin" \
     "$HOME/.bun/bin" \
-    "$HOME/.local/share/fnm/aliases/default/bin"; do
+    "$HOME/.local/share/pnpm" \
+    "$HOME/.local/share/fnm/aliases/default/bin" \
+    "$HOME/.local/share/mise/shims" \
+    "$HOME/.asdf/shims" \
+    "/home/linuxbrew/.linuxbrew/bin"; do
     if [ -x "$dossier/$nom" ] && [ ! -d "$dossier/$nom" ]; then
       printf '%s\n' "$dossier/$nom"
       return 0
@@ -61,7 +67,19 @@ trouver_binaire() {
         printf '%s\n' "$dossier/$nom"
         return 0
       fi
-    done < <(find "$HOME/.nvm/versions/node" -maxdepth 2 -type d -name bin 2>/dev/null | sort -r)
+    done < <(python3 - "$HOME/.nvm/versions/node" <<'PY'
+import re, sys
+from pathlib import Path
+racine = Path(sys.argv[1])
+try:
+    versions = [p for p in racine.iterdir() if (p / "bin").is_dir()]
+except OSError:
+    versions = []
+versions.sort(key=lambda p: (tuple(int(n) for n in re.findall(r"[0-9]+", p.name)), p.name), reverse=True)
+for p in versions:
+    print(p / "bin")
+PY
+    )
   fi
   return 1
 }
@@ -70,6 +88,18 @@ trouver_binaire() {
 command -v python3 >/dev/null || erreur "python3 introuvable"
 python3 -c 'import sys; sys.exit(sys.version_info < (3, 8))' || erreur "python3 3.8 ou plus requis"
 command -v flock >/dev/null || erreur "flock introuvable (paquet util-linux)"
+if [ -n "$CLE_SOURCE" ]; then
+  [ -f "$CLE_SOURCE" ] || erreur "clé introuvable : $CLE_SOURCE"
+  python3 - "$CLE_SOURCE" <<'PY' || erreur "clé HMAC invalide ou trop courte dans $CLE_SOURCE (minimum 32 caractères)"
+import sys
+from pathlib import Path
+try:
+    cle = Path(sys.argv[1]).read_text(encoding="utf-8-sig").strip()
+except (OSError, UnicodeDecodeError):
+    sys.exit(1)
+sys.exit(0 if len(cle) >= 32 else 1)
+PY
+fi
 COPILOT_BIN="$(trouver_binaire copilot || true)"
 [ -n "$COPILOT_BIN" ] || echo "avertissement : copilot introuvable dans le PATH ; renseignez SESSION_RETRO_COPILOT_BIN." >&2
 
@@ -101,7 +131,7 @@ definir_cle() {  # definir_cle FICHIER CLE VALEUR : remplace ou ajoute la ligne 
   python3 - "$1" "$2" "$3" <<'PY'
 import re, sys
 chemin, cle, valeur = sys.argv[1:]
-with open(chemin, encoding="utf-8") as fichier:
+with open(chemin, encoding="utf-8-sig") as fichier:
     lignes = fichier.read().splitlines()
 motif = re.compile(r"^\s*(export\s+)?" + re.escape(cle) + r"\s*=")
 sortie, trouve = [], False
@@ -119,7 +149,7 @@ with open(chemin, "w", encoding="utf-8") as fichier:
 PY
 }
 valeur_cle() {  # valeur_cle FICHIER CLE
-  sed -n -E "s/^[[:space:]]*(export[[:space:]]+)?$2[[:space:]]*=[[:space:]]*//p" "$1" \
+  sed -n -E "1s/^"$'\xef\xbb\xbf'"//; s/^[[:space:]]*(export[[:space:]]+)?$2[[:space:]]*=[[:space:]]*//p" "$1" \
     | tail -n 1 \
     | sed -E 's/\r$//; s/[[:space:]]+$//; s/^"([^"]*)"$/\1/; s/^'\''([^'\'']*)'\''$/\1/'
 }

@@ -89,7 +89,7 @@ if __name__ == "__main__":
     parser.add_argument("corpus", type=Path)
     args = parser.parse_args()
     try:
-        with args.corpus.open(encoding="utf-8") as fichier:
+        with args.corpus.open(encoding="utf-8-sig") as fichier:
             print(json.dumps(evaluer(fichier), indent=2))
     except ValueError as exc:
         parser.error(str(exc))

@@ -19,7 +19,7 @@ Aucun échantillon réel n'a été observé : tout ce qui suit est **À VALIDER*
 | `session-state/<id>/events.jsonl` | ligne par ligne ; les lignes illisibles sont comptées et ignorées ; les événements `ephemeral` ou `checkpoint` sont ignorés |
 | `session-store.db` | en lecture seule (`mode=ro`) : `sessions.id`, `created_at` et `updated_at` seulement, jamais les colonnes de texte |
 | `mcp-config.json` | noms des serveurs MCP, pour les désactiver pendant l'analyse |
-| `agents/<nom>.agent.md`, `<cwd>/.github/agents/<nom>.agent.md` | vérification d'existence pour estimer l'origine, sans lecture du contenu |
+| `agents/<nom>.agent.md`, `<cwd>/…/.github/agents/<nom>.agent.md` (ou `.claude/agents/`) | vérification d'existence en remontant jusqu'à `.git` pour estimer l'origine, sans lecture du contenu |
 
 Fichiers non lus : `workspace.yaml`, `plan.md`, `session.db`, `checkpoints/`, `files/`, et les colonnes de texte de `session-store.db`.
 
@@ -39,16 +39,16 @@ Fichiers non lus : `workspace.yaml`, `plan.md`, `session.db`, `checkpoints/`, `f
 | `session.shutdown` | `shutdownType` (`routine` / `error`) | `fin` |
 | `user.message` | `content` si extraits activés, `isAutopilotContinuation` | `message_utilisateur` |
 | `assistant.message` | `content` (et `toolRequests` pour filtrer les tours sans texte) ; texte conservé uniquement si extraits activés | `message_assistant` |
-| `skill.invoked` | `name`, `source`, `trigger`, `pluginName` ; le script ne suit pas `path` et n'extrait pas `content` | `skill` |
-| `subagent.started` | `agentName` (ou `agentType`), `toolCallId` (ou `agentId`/`subagentRunId`), `agentId`/`subagentRunId` d'instance | `agent_debut` |
-| `subagent.completed` / `subagent.failed` | `agentName` (ou `agentType`), `toolCallId` (ou `agentId`/`subagentRunId`), `durationMs`, `totalTokens`, `totalToolCalls`, `cancelled`, `error` (chaîne ou objet `{message, code}`) | `agent_fin` |
-| `subagent.selected` / `subagent.deselected` | `agentName` (ou `agentType`) | `agent_selection` / `agent_deselection` |
+| `skill.invoked` | `name` (ou `skillName`), `source`, `trigger`, `pluginName` ; le script ne suit pas `path` et n'extrait pas `content` | `skill` |
+| `subagent.started` | `agentName` (ou `agentType`, `name`), `toolCallId` (ou `agentId`/`subagentRunId`), `agentId`/`subagentRunId` d'instance | `agent_debut` |
+| `subagent.completed` / `subagent.failed` | `agentName` (ou `agentType`, `name`), `toolCallId` (ou `agentId`/`subagentRunId`), `durationMs`, `totalTokens` (ou `usage` / `promptTokens`+`completionTokens` / `prompt_tokens`+`completion_tokens`), `totalToolCalls`, `cancelled`, `error` (chaîne ou objet `{message, code}`) | `agent_fin` |
+| `subagent.selected` / `subagent.deselected` | `agentName` (ou `agentType`, `name`) | `agent_selection` / `agent_deselection` |
 | `tool.execution_start` | `toolCallId`, `toolName`, `agentId`/`subagentRunId` ou `parentToolCallId` | `outil` à l'instant du lancement ; résultat indéterminé jusqu'à la fin |
-| `tool.execution_complete` / `tool.execution_end` | `toolCallId`, `toolName`, `success` (indéterminé si absent ou non booléen), `error` (`message`/`code` ou chaîne ; sinon `result.content` / `result.detailedContent` uniquement si `success` vaut `false`), `agentId`/`subagentRunId` ou `parentToolCallId` | complète l'appel en place, y compris l'agent et le nom si absents ; crée un `outil` si le lancement manque |
-| `permission.completed` | `result.kind` (`approved*` / `denied*`) | `permission` |
+| `tool.execution_complete` / `tool.execution_end` | `toolCallId`, `toolName`, `success` (traité comme `false` si absent/non booléen avec `error` non vide, sinon indéterminé), `error` (`message`/`code` ou chaîne ; sinon `result.content` / `result.detailedContent` uniquement si `success` vaut `false`), `agentId`/`subagentRunId` ou `parentToolCallId` | complète l'appel en place, y compris l'agent et le nom si absents ; crée un `outil` si le lancement manque |
+| `permission.completed` | `result.kind` / `result.decision` / `result` chaîne / `kind` / `decision` (`approved*`/`allow*` vs `denied*`/`deny*`/`reject*`) | `permission` |
 | `abort` | `reason` | `interruption` ; seule la valeur `user_initiated` produit le signal `interruptions_utilisateur` (à confirmer) |
-| `session.error` | `message` | `erreur` |
-| `assistant.usage` | `inputTokens`/`outputTokens` (ou `input_tokens`/`output_tokens`, `totalTokens`) | `usage` |
+| `session.error` | `message` (ou `error`, repli `errorType`) | `erreur` |
+| `assistant.usage` | `inputTokens`/`outputTokens`, `input_tokens`/`output_tokens`, `promptTokens`/`completionTokens`, `prompt_tokens`/`completion_tokens`, `totalTokens`/`total_tokens`, ou objet `usage` imbriqué | `usage` |
 | `session.compaction_complete` | — | `compaction` |
 
 Correspondances d'énumérations :

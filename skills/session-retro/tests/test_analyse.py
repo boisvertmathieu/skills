@@ -152,15 +152,37 @@ class TestAttribution(unittest.TestCase):
     def test_indices_erreurs_etendus_locaux(self):
         messages = [
             ("unknown option --bad", "option_invalide"),
+            ("flag provided but not defined: -foo", "option_invalide"),
+            ("Error: No such option: --xyz", "option_invalide"),
             ("ModuleNotFoundError: No module named 'yaml'", "dependance_manquante"),
+            ("Error [ERR_MODULE_NOT_FOUND]: Cannot find package 'zod'", "dependance_manquante"),
+            ("ERROR: Could not find a version that satisfies the requirement foo", "dependance_manquante"),
             ("SyntaxError: unexpected token", "erreur_syntaxe"),
+            ("IndentationError: unexpected indent", "erreur_syntaxe"),
+            ("invalid syntax near line 12", "erreur_syntaxe"),
+            ("Unexpected end of JSON input", "erreur_syntaxe"),
             ("HTTP 401 Unauthorized", "authentification_requise"),
+            ("Bad credentials", "authentification_requise"),
+            ("401 Unauthorized", "authentification_requise"),
             ("Connection refused ECONNREFUSED", "erreur_reseau"),
+            ("getaddrinfo ENOTFOUND api.example.com", "erreur_reseau"),
+            ("unable to get local issuer certificate", "erreur_reseau"),
+            ("Temporary failure in name resolution", "erreur_reseau"),
+            ("process exited with exit code 127", "commande_introuvable"),
+            ("tool not found in PATH", "commande_introuvable"),
+            ("Operation not permitted", "acces_refuse"),
+            ("FileNotFoundError: missing.yaml", "fichier_absent"),
+            ("context deadline exceeded", "delai_depasse"),
         ]
         faits = [fait("skill", nom="s")] + [fait("outil", nom="bash", succes=False, texte=m) for m, _ in messages]
+        # Non-faux-positifs : un numéro de ligne 127 ou 401 ne doit pas déclencher d'indice.
+        faits.append(fait("outil", nom="bash", succes=False, texte="assertion failed at line 127 and 401"))
         cible, = extraire(*faits).cibles
+        attendus = {}
         for _, indice in messages:
-            self.assertEqual(cible.signaux.get(indice), 1, indice)
+            attendus[indice] = attendus.get(indice, 0) + 1
+        for indice, compte in attendus.items():
+            self.assertEqual(cible.signaux.get(indice), compte, indice)
 
     def test_issue_preservee_apres_compression_chronologie(self):
         ok = fait("outil", nom="bash", succes=True)
@@ -292,6 +314,7 @@ class TestLots(TestAvecEnvironnement):
         with mock.patch.object(llm, "analyser", side_effect=simuler):
             resultat = self.lancer("--session", SESSION_B)
         self.assertIn("non étayé", resultat["stderr"])
+        self.assertIn("bonne_delegation/bon_coup", resultat["stderr"])
         self.assertEqual(self.etat_json()["sessions"][SESSION_B]["statut"], "echec")
         self.assertEqual(len(self.appels_copilot()), 2)
         self.assertFalse(list((self.etat / "file").glob("*.json")))

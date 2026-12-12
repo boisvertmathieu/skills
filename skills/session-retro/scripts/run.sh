@@ -8,7 +8,7 @@ CONFIG="${SESSION_RETRO_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/session-retro/
 
 lire_config() {  # lire_config CLE : valeur dans config.env, sans exécuter le fichier
   [ -f "$CONFIG" ] || return 0
-  sed -n -E "s/^[[:space:]]*(export[[:space:]]+)?$1[[:space:]]*=[[:space:]]*//p" "$CONFIG" \
+  sed -n -E "1s/^"$'\xef\xbb\xbf'"//; s/^[[:space:]]*(export[[:space:]]+)?$1[[:space:]]*=[[:space:]]*//p" "$CONFIG" \
     | tail -n 1 \
     | sed -E 's/\r$//; s/[[:space:]]+$//; s/^"([^"]*)"$/\1/; s/^'\''([^'\'']*)'\''$/\1/'
 }
@@ -22,6 +22,19 @@ chmod 700 "$ETAT"
 # Un service planifié n'a pas le PATH d'un shell interactif : install.sh mémorise
 # les dossiers de copilot et de node dans SESSION_RETRO_EXTRA_PATH.
 EXTRA_PATH="${SESSION_RETRO_EXTRA_PATH:-$(lire_config SESSION_RETRO_EXTRA_PATH)}"
+if [ -n "$EXTRA_PATH" ]; then
+  EXTRA_EXP=""
+  IFS=':' read -r -a _EXTRA_SEGMENTS <<< "$EXTRA_PATH"
+  for _seg in "${_EXTRA_SEGMENTS[@]}"; do
+    [ -n "$_seg" ] || continue
+    case "$_seg" in
+      "~")   _seg="$HOME" ;;
+      "~/"*) _seg="$HOME/${_seg#\~/}" ;;
+    esac
+    EXTRA_EXP="${EXTRA_EXP:+$EXTRA_EXP:}$_seg"
+  done
+  EXTRA_PATH="$EXTRA_EXP"
+fi
 export PATH="${EXTRA_PATH:+$EXTRA_PATH:}$HOME/.local/bin:/usr/local/bin:/usr/bin:/bin${PATH:+:$PATH}"
 
 # -n : ne pas attendre ; -E 0 : si une exécution tourne déjà, sortir sans erreur.

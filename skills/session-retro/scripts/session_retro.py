@@ -18,6 +18,7 @@ Options :
   --lister             liste localement les sessions Copilot CLI récentes
   --heures N           limite aux sessions actives dans les N dernières heures
   --inclure-analysees  avec --dry-run ou --rapport, inclut les sessions déjà analysées
+  --inclure-en-cours   avec --dry-run ou --rapport, inclut les sessions encore en cours
   --status             affiche l'état local et quitte
   --digest ID          affiche le résumé local d'une session (aucun appel au modèle)
 """
@@ -116,16 +117,13 @@ def _env_vers_wsl(env: Dict[str, str], distro: str = "") -> Dict[str, str]:
     sortie = dict(env)
     existantes = [
         e for e in sortie.get("WSLENV", "").split(":")
-        if e and not e.split("/", 1)[0].startswith(("OTEL_", "COPILOT_OTEL_"))
+        if e and not e.split("/", 1)[0].upper().startswith(("OTEL_", "COPILOT_OTEL_", "SESSION_RETRO_"))
     ]
-    noms_existants = {e.split("/", 1)[0] for e in existantes}
     for cle in sorted(sortie):
         if cle.startswith("SESSION_RETRO_") and cle != "SESSION_RETRO_WSL_DISTRO":
             if cle in _VARS_CHEMIN_WSL and _est_chemin_windows(sortie[cle]):
                 sortie[cle] = _chemin_windows_vers_wsl(Path(sortie[cle]), distro)
-            if cle not in noms_existants:
-                existantes.append(cle)
-                noms_existants.add(cle)
+            existantes.append(cle)
     if existantes:
         sortie["WSLENV"] = ":".join(existantes)
     elif "WSLENV" in sortie:
@@ -188,6 +186,7 @@ class Execution:
         *,
         heures: Optional[int] = None,
         inclure_analysees: bool = False,
+        inclure_en_cours: bool = False,
         rapport: bool = False,
     ):
         self.cfg = cfg
@@ -197,6 +196,7 @@ class Execution:
         self.max_tokens = max_tokens
         self.heures = heures
         self.inclure_analysees = inclure_analysees and dry_run
+        self.inclure_en_cours = inclure_en_cours and dry_run
         self.etat = Etat(cfg.dossier_etat)
         self.file = otlp.File(cfg.dossier_etat / "file")
         self.travail = cfg.dossier_etat / "travail"
@@ -223,6 +223,7 @@ class Execution:
         self.constats_locaux: List[Dict[str, Any]] = []
         self.cibles_vues: Dict[Tuple[str, str], int] = {}
         self.sessions_deja_analysees: int = 0
+        self.derniere_erreur_copilot: str = ""
 
     def _limite_fenetre(self) -> datetime:
         if self.heures is not None:
@@ -335,7 +336,7 @@ class Execution:
                 resultat = llm.analyser(
                     prompt, set(cibles), self.schema, identifiant,
                     binaire=self.cfg.texte("SESSION_RETRO_COPILOT_BIN"), racine=self.racine,
-                    modele=self.cfg.texte("SESSION_RETRO_MODEL"), niveau_fusion=self.cfg.texte("SESSION_RETRO_FUSION_TIER"),
+                    modele=self.cfg.modele, niveau_fusion=self.cfg.niveau_fusion,
                     dossier_travail=self.travail, delai_s=self.cfg.entier("SESSION_RETRO_LLM_TIMEOUT_S"),
                     extra_path=self.cfg.texte("SESSION_RETRO_EXTRA_PATH"),
                 )
@@ -348,7 +349,7 @@ class Execution:
                 return [], resultat.erreurs or ["réponse absente"]
             for brut in resultat.sortie["findings"]:
                 if not llm.constat_etaye(brut, cibles[brut["cible"]]):
-                    return [], ["constat non étayé par les indices de sa cible"]
+                    return [], [f"constat non étayé par les indices de sa cible ({brut['type']}/{brut['categorie']})"]
                 finding = self.finding(extraction, par_ref[brut["cible"]], brut)
                 erreurs = valider(finding, self.schema)
                 if erreurs:
@@ -363,12 +364,17 @@ class Execution:
         for disque in candidates:
             if analysees >= self.max_sessions:
                 break
-            lue = copilot_format.lire_session(disque, self.racine, self.cfg.extraits)
+            try:
+                lue = copilot_format.lire_session(disque, self.racine, self.cfg.extraits)
+            except OSError:
+                self.bilan["sessions_reportees"] += 1
+                journal("session illisible, ignorée pour cette exécution.")
+                continue
             self.bilan["sessions_lues"] += 1
             if self.est_session_analyse(lue):
                 self.etat.noter_analyse(lue.identifiant)
                 continue
-            if not forcer and not self.terminee(lue):
+            if not forcer and not self.inclure_en_cours and not self.terminee(lue):
                 self.bilan["sessions_en_cours"] += 1
                 continue
             extraction = extract.extraire(lue, self.cfg.extraits)
@@ -385,6 +391,7 @@ class Execution:
                 # leurs tentatives ni répéter un appel voué à l'échec pour chacune.
                 self.bilan["erreurs_copilot"] += 1
                 self.bilan["sessions_reportees"] += 1
+                self.derniere_erreur_copilot = str(exc)
                 if exc.lance and not self.dry_run and not forcer and self.heures is None:
                     self.etat.donnees["reprendre_apres"] = lue.identifiant
                 journal(f"classification suspendue : {exc}. Session reportée, aucune tentative décomptée.")
@@ -449,7 +456,7 @@ class Execution:
 
     def vider_file(self) -> Optional[otlp.ResultatEnvoi]:
         self.noter_purge(self.file.purger_expires(self.cfg.entier("SESSION_RETRO_QUEUE_MAX_DAYS")), "expiration")
-        if "example.invalid" in self.cfg.texte("SESSION_RETRO_OTLP_ENDPOINT"):
+        if configuration.est_endpoint_fictif(self.cfg.texte("SESSION_RETRO_OTLP_ENDPOINT")):
             return None
         dernier = None
         try:
@@ -502,8 +509,8 @@ class Execution:
 
 
 def _modele_affiche(cfg: configuration.Config) -> str:
-    modele = cfg.texte("SESSION_RETRO_MODEL").strip()
-    niveau = cfg.texte("SESSION_RETRO_FUSION_TIER").strip()
+    modele = cfg.modele
+    niveau = cfg.niveau_fusion
     if modele == "fusion" and niveau:
         return f"{modele} {niveau}"
     return modele
@@ -523,7 +530,7 @@ def afficher_statut(cfg: configuration.Config) -> int:
         hote = "invalide (export suspendu)"
     print(f"session-retro {configuration.VERSION}")
     print(f"Dossier d'état : {cfg.dossier_etat}")
-    print(f"Collecteur OTLP : {hote}" + (" (valeur fictive, export désactivé)" if "example.invalid" in hote else ""))
+    print(f"Collecteur OTLP : {hote}" + (" (valeur fictive, export désactivé)" if configuration.est_endpoint_fictif(hote) else ""))
     print(f"Modèle : {_modele_affiche(cfg)}")
     print("Extraits transmis à Copilot : " + ("oui" if cfg.extraits else "non"))
     if not cfg.extraits:
@@ -558,7 +565,11 @@ def lister_sessions_locales(cfg: configuration.Config, heures: Optional[int]) ->
     sessions.sort(key=lambda s: (s.derniere_modification or datetime.min.replace(tzinfo=timezone.utc), s.identifiant), reverse=True)
     lignes = []
     for disque in sessions:
-        lue = copilot_format.lire_session(disque, racine, extraits=False)
+        try:
+            lue = copilot_format.lire_session(disque, racine, extraits=False)
+        except OSError:
+            journal("session illisible ignorée.")
+            continue
         repertoire = lue.repertoire_travail or ""
         if repertoire:
             try:
@@ -598,6 +609,12 @@ def formater_rapport_local(execution: Execution, heures: Optional[int], session_
         f"- Sessions lues : {bilan['sessions_lues']} | analysées : {bilan['sessions_analysees']} | sans cible : {bilan['sessions_sans_cible']} | en cours : {bilan['sessions_en_cours']} | reportées : {bilan['sessions_reportees']} | rejetées : {bilan['sessions_en_echec']}",
         f"- Constats validés : {bilan['findings']} (erreurs : {sum(1 for c in execution.constats_locaux if c['categorie'] == 'erreur')}, améliorations : {sum(1 for c in execution.constats_locaux if c['categorie'] == 'amelioration')}, bons coups : {sum(1 for c in execution.constats_locaux if c['categorie'] == 'bon_coup')})",
     ]
+    if bilan["erreurs_copilot"] > 0:
+        detail = f" ({execution.derniere_erreur_copilot})" if execution.derniere_erreur_copilot else ""
+        lignes.append(
+            f"- **Rapport incomplet** : {bilan['erreurs_copilot']} erreur(s) Copilot CLI "
+            f"ont interrompu la classification{detail}."
+        )
     if execution.sessions_deja_analysees > 0:
         lignes.append(
             f"- Sessions déjà traitées sur la période : {execution.sessions_deja_analysees} ignorée(s) "
@@ -607,7 +624,8 @@ def formater_rapport_local(execution: Execution, heures: Optional[int], session_
         lignes.append(
             f"- Sessions en cours : {bilan['sessions_en_cours']} ignorée(s) "
             f"(sans arrêt explicite ni {execution.cfg.entier('SESSION_RETRO_IDLE_HOURS')} h d'inactivité) ; "
-            "utilisez `--lister` puis `--session <id> --rapport` pour les analyser immédiatement."
+            "ajoutez `--inclure-en-cours` pour les inclure dans le rapport local "
+            "(ou utilisez `--lister` puis `--session <id> --rapport`)."
         )
     if not execution.cfg.extraits:
         lignes.append(f"- Note : {LIMITES_SANS_EXTRAITS}")
@@ -712,6 +730,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser.add_argument("--session", metavar="ID", help="analyser seulement cette session (même si elle est récente)")
     parser.add_argument("--heures", type=int, help="limiter aux sessions actives dans les N dernières heures (ex. 24)")
     parser.add_argument("--inclure-analysees", action="store_true", help="avec --dry-run ou --rapport, inclure les sessions déjà analysées")
+    parser.add_argument("--inclure-en-cours", action="store_true", help="avec --dry-run ou --rapport, inclure les sessions encore actives ou sans arrêt explicite")
     parser.add_argument("--max-sessions", type=int, help="plafond de sessions analysées pour cette exécution")
     parser.add_argument("--max-tokens", type=int, help="plafond de tokens pour cette exécution")
     args = parser.parse_args(arguments_bruts)
@@ -730,6 +749,9 @@ def main(argv: Optional[List[str]] = None) -> int:
         return CODE_CONFIG
     if args.inclure_analysees and not (args.dry_run or args.rapport):
         journal("--inclure-analysees est réservé à --dry-run ou --rapport pour préserver l'idempotence OTLP.")
+        return CODE_CONFIG
+    if args.inclure_en_cours and not (args.dry_run or args.rapport):
+        journal("--inclure-en-cours est réservé à --dry-run ou --rapport pour éviter d'exporter des sessions incomplètes.")
         return CODE_CONFIG
 
     cfg = configuration.charger()
@@ -757,7 +779,11 @@ def main(argv: Optional[List[str]] = None) -> int:
         if not sessions:
             journal("session introuvable")
             return CODE_ERREUR
-        lue = copilot_format.lire_session(sessions[0], racine, cfg.extraits)
+        try:
+            lue = copilot_format.lire_session(sessions[0], racine, cfg.extraits)
+        except OSError:
+            journal("session illisible")
+            return CODE_ERREUR
         extraction = extract.extraire(lue, cfg.extraits)
         try:
             lots = extract.digests_bornes(extraction, cfg.extraits, cfg.entier("SESSION_RETRO_MAX_TOKENS_SESSION"),
@@ -797,6 +823,7 @@ def main(argv: Optional[List[str]] = None) -> int:
                 max_tokens,
                 heures=args.heures,
                 inclure_analysees=args.inclure_analysees,
+                inclure_en_cours=args.inclure_en_cours,
                 rapport=args.rapport,
             )
         except ErreurCle as exc:
@@ -805,7 +832,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         except ErreurEtat as exc:
             journal(str(exc))
             return CODE_CONFIG
-        configuration.avertir(cfg)
+        configuration.avertir(cfg, ignorer_endpoint_fictif=args.rapport)
 
         candidates = execution.candidates(args.session)
         if args.session is not None and not candidates:

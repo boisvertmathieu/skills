@@ -119,7 +119,10 @@ def racine_copilot(valeur_config: str = "") -> Path:
 def _dates_index(racine: Path) -> Dict[str, Tuple[Optional[datetime], Optional[datetime]]]:
     """(created_at, updated_at) par session depuis session-store.db, en lecture seule."""
     chemin = racine / "session-store.db"
-    if not chemin.is_file():
+    try:
+        if not chemin.is_file():
+            return {}
+    except OSError:
         return {}
     uri = "file:" + urllib.parse.quote(chemin.as_posix()) + "?mode=ro"
     try:
@@ -138,15 +141,22 @@ def _dates_index(racine: Path) -> Dict[str, Tuple[Optional[datetime], Optional[d
 def lister_sessions(racine: Path) -> List[SessionDisque]:
     """Sessions présentes sur disque. Le dossier fait foi ; l'index sert aux dates."""
     dossier_etat = racine / "session-state"
-    if not dossier_etat.is_dir():
+    try:
+        if not dossier_etat.is_dir():
+            return []
+        entrees = sorted(dossier_etat.iterdir())
+    except OSError:
         return []
     index = _dates_index(racine)
     sessions: List[SessionDisque] = []
-    for dossier in sorted(dossier_etat.iterdir()):
-        journal = dossier / "events.jsonl"
-        if not dossier.is_dir() or not journal.is_file():
+    for dossier in entrees:
+        try:
+            journal = dossier / "events.jsonl"
+            if not dossier.is_dir() or not journal.is_file():
+                continue
+            modification = datetime.fromtimestamp(journal.stat().st_mtime, tz=timezone.utc)
+        except (OSError, OverflowError, ValueError):
             continue
-        modification = datetime.fromtimestamp(journal.stat().st_mtime, tz=timezone.utc)
         creation, mise_a_jour = index.get(dossier.name, (None, None))
         if mise_a_jour and mise_a_jour > modification:
             modification = mise_a_jour
@@ -211,6 +221,62 @@ def _origine_skill(donnees: Dict[str, Any], nom: str) -> str:
     return "integre" if nom in SKILLS_INTEGRES else "inconnue"
 
 
+def _nom_agent(donnees: Dict[str, Any]) -> str:
+    return (
+        _texte(donnees.get("agentName")).strip()
+        or _texte(donnees.get("agentType")).strip()
+        or _texte(donnees.get("name")).strip()
+    )
+
+
+def _decision_permission(donnees: Dict[str, Any]) -> Optional[bool]:
+    resultat = donnees.get("result")
+    if isinstance(resultat, dict):
+        brut = resultat.get("kind") or resultat.get("decision")
+    elif isinstance(resultat, str):
+        brut = resultat
+    else:
+        brut = None
+    if not brut:
+        brut = donnees.get("kind") or donnees.get("decision")
+    if not isinstance(brut, str):
+        return None
+    genre = brut.strip().lower()
+    if genre.startswith(("approved", "allow")):
+        return True
+    if genre.startswith(("denied", "deny", "reject")):
+        return False
+    return None
+
+
+def _dossiers_projet(repertoire: str, max_niveaux: int = 8) -> List[Path]:
+    """Remonte depuis cwd jusqu'à la racine Git (.git) ou quelques niveaux, sans lire de contenu."""
+    try:
+        maison = Path.home()
+    except RuntimeError:
+        maison = None
+    courant = Path(repertoire)
+    dossiers: List[Path] = []
+    for _ in range(max_niveaux):
+        dossiers.append(courant)
+        try:
+            if (courant / ".git").exists():
+                break
+        except (OSError, ValueError):
+            break
+        parent = courant.parent
+        if parent == courant:
+            break
+        if maison is not None and parent == maison:
+            try:
+                if not (parent / ".git").exists():
+                    break
+            except (OSError, ValueError):
+                break
+        courant = parent
+    return dossiers
+
+
 def resoudre_agent(racine: Path, repertoire: Optional[str], nom: str) -> str:
     """Origine probable : seule la présence du fichier est vérifiée, jamais son contenu."""
     if ":" in nom:
@@ -222,9 +288,10 @@ def resoudre_agent(racine: Path, repertoire: Optional[str], nom: str) -> str:
         for suffixe in (".agent.md", ".md"):
             candidats.append(("personnel", racine / base / f"{nom}{suffixe}"))
     if repertoire:
-        for sous in (".github/agents", ".claude/agents"):
-            for suffixe in (".agent.md", ".md"):
-                candidats.append(("projet", Path(repertoire) / sous / f"{nom}{suffixe}"))
+        for dossier_projet in _dossiers_projet(repertoire):
+            for sous in (".github/agents", ".claude/agents"):
+                for suffixe in (".agent.md", ".md"):
+                    candidats.append(("projet", dossier_projet / sous / f"{nom}{suffixe}"))
     for origine, chemin in candidats:
         try:
             if chemin.is_file():
@@ -296,7 +363,7 @@ def lire_session(session: SessionDisque, racine: Path, extraits: bool = False) -
             a_texte = bool(contenu.strip()) if "content" in donnees else not bool(donnees.get("toolRequests"))
             ajouter("message_assistant", texte=contenu if extraits else "", a_texte=a_texte)
         elif type_ == "skill.invoked":
-            nom = _texte(donnees.get("name")).strip()
+            nom = _texte(donnees.get("name")).strip() or _texte(donnees.get("skillName")).strip()
             if nom:
                 ajouter(
                     "skill",
@@ -308,7 +375,7 @@ def lire_session(session: SessionDisque, racine: Path, extraits: bool = False) -
             instance = _texte(donnees.get("agentId")) or _texte(donnees.get("subagentRunId"))
             ajouter(
                 "agent_debut",
-                nom=_texte(donnees.get("agentName")) or _texte(donnees.get("agentType")),
+                nom=_nom_agent(donnees),
                 appel=_texte(donnees.get("toolCallId")) or instance,
                 instance=instance,
             )
@@ -316,18 +383,18 @@ def lire_session(session: SessionDisque, racine: Path, extraits: bool = False) -
             instance = _texte(donnees.get("agentId")) or _texte(donnees.get("subagentRunId"))
             ajouter(
                 "agent_fin",
-                nom=_texte(donnees.get("agentName")) or _texte(donnees.get("agentType")),
+                nom=_nom_agent(donnees),
                 appel=_texte(donnees.get("toolCallId")) or instance,
                 instance=instance,
                 succes=type_ == "subagent.completed",
                 annule=bool(donnees.get("cancelled")),
                 duree_ms=_entier(donnees.get("durationMs")),
-                tokens=_entier(donnees.get("totalTokens")),
+                tokens=_tokens_dict(donnees),
                 appels_outils=_entier(donnees.get("totalToolCalls")),
                 texte=_texte_erreur(donnees.get("error")),
             )
         elif type_ == "subagent.selected":
-            ajouter("agent_selection", nom=_texte(donnees.get("agentName")) or _texte(donnees.get("agentType")))
+            ajouter("agent_selection", nom=_nom_agent(donnees))
         elif type_ == "subagent.deselected":
             ajouter("agent_deselection")
         elif type_ == "tool.execution_start":
@@ -348,6 +415,8 @@ def lire_session(session: SessionDisque, racine: Path, extraits: bool = False) -
             outil.agent = outil.agent or agent
             succes = donnees.get("success") if isinstance(donnees.get("success"), bool) else None
             texte_err = _texte_erreur(donnees.get("error"))
+            if succes is None and texte_err.strip():
+                succes = False
             if not texte_err and succes is False:
                 texte_err = _texte_resultat_echec(donnees.get("result"))
             outil.champs.update(
@@ -356,16 +425,18 @@ def lire_session(session: SessionDisque, racine: Path, extraits: bool = False) -
                 texte=texte_err,
             )
         elif type_ == "permission.completed":
-            resultat = donnees.get("result") if isinstance(donnees.get("result"), dict) else {}
-            genre = str(resultat.get("kind") or "")
-            if genre.startswith("approved"):
-                ajouter("permission", accordee=True)
-            elif genre.startswith("denied"):
-                ajouter("permission", accordee=False)
+            accordee = _decision_permission(donnees)
+            if accordee is not None:
+                ajouter("permission", accordee=accordee)
         elif type_ == "abort":
             ajouter("interruption", utilisateur=donnees.get("reason") == "user_initiated")
         elif type_ == "session.error":
-            ajouter("erreur", texte=_texte(donnees.get("message")) or _texte_erreur(donnees.get("error")))
+            texte_err = (
+                _texte(donnees.get("message")).strip()
+                or _texte_erreur(donnees.get("error")).strip()
+                or _texte(donnees.get("errorType")).strip()
+            )
+            ajouter("erreur", texte=texte_err)
         elif type_ == "assistant.usage":
             total = _tokens_dict(donnees)
             ajouter("usage", tokens=total if total is not None else 0)
@@ -430,10 +501,12 @@ def arguments_analyse(
         "--sync-session=off",
         "--usage-output-file", str(fichier_usage),
     ]
-    if modele:
-        arguments += ["--model", modele]
-    if modele == "fusion" and niveau_fusion:
-        arguments += [option_fusion, niveau_fusion]
+    modele_norm = modele.strip().lower()
+    niveau_norm = niveau_fusion.strip().lower()
+    if modele_norm:
+        arguments += ["--model", modele_norm]
+    if modele_norm == "fusion" and niveau_norm:
+        arguments += [option_fusion, niveau_norm]
     for nom in serveurs_mcp(racine):
         arguments += ["--disable-mcp-server", nom]
     for outil in OUTILS_INTEGRES:
@@ -443,8 +516,13 @@ def arguments_analyse(
     return arguments
 
 
-def _tokens_dict(noeud: Dict[str, Any]) -> Optional[int]:
-    for paires in (("inputTokens", "outputTokens"), ("input_tokens", "output_tokens")):
+def _tokens_direct(noeud: Dict[str, Any]) -> Optional[int]:
+    for paires in (
+        ("inputTokens", "outputTokens"),
+        ("input_tokens", "output_tokens"),
+        ("promptTokens", "completionTokens"),
+        ("prompt_tokens", "completion_tokens"),
+    ):
         valeurs = [_entier(noeud.get(c)) for c in paires]
         if any(v is not None for v in valeurs):
             return sum(v for v in valeurs if v is not None)
@@ -452,6 +530,16 @@ def _tokens_dict(noeud: Dict[str, Any]) -> Optional[int]:
         valeur = _entier(noeud.get(cle))
         if valeur is not None:
             return valeur
+    return None
+
+
+def _tokens_dict(noeud: Dict[str, Any]) -> Optional[int]:
+    direct = _tokens_direct(noeud)
+    if direct is not None:
+        return direct
+    imbrique = noeud.get("usage")
+    if isinstance(imbrique, dict):
+        return _tokens_direct(imbrique)
     return None
 
 

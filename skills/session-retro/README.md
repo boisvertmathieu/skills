@@ -93,8 +93,8 @@ python3 ~/.copilot/skills/session-retro/scripts/session_retro.py --dry-run --max
 |---|---|
 | `session_retro.py --status` | dernière exécution, modèle, sessions par statut, file d'export, planification |
 | `session_retro.py --lister [--heures 24]` | liste locale des sessions Copilot CLI récentes (dates, état, cibles), sans réseau |
-| `session_retro.py --rapport --heures 24` | rapport local détaillé sur les sessions des dernières 24 h (Copilot, sans export OTLP) |
-| `session_retro.py --rapport --heures 24 --inclure-analysees` | idem, en incluant aussi les sessions déjà marquées comme analysées par le job quotidien |
+| `session_retro.py --rapport --heures 24` | rapport local détaillé sur les sessions terminées des dernières 24 h (Copilot, sans export OTLP) |
+| `session_retro.py --rapport --heures 24 --inclure-analysees --inclure-en-cours` | rapport local complet des dernières 24 h, y compris les sessions déjà analysées ou encore en cours / sans `session.shutdown` |
 | `session_retro.py --dry-run [--heures 24]` | simulation complète, charge OTLP pseudonymisée affichée |
 | `session_retro.py --digest <id>` | aperçu local du résumé (`digest`, ou `lots[].digest` si plusieurs appels), sans appel au modèle ni au collecteur |
 | `session_retro.py --session <id>` | analyse d'une seule session, même récente |

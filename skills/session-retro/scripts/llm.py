@@ -35,7 +35,7 @@ class ErreurAnalyse(Exception):
 
 
 def consignes_classification(chemin: Path = DOSSIER_SKILL / "SKILL.md") -> str:
-    texte = chemin.read_text(encoding="utf-8")
+    texte = chemin.read_text(encoding="utf-8-sig")
     try:
         debut = texte.index(BALISE_DEBUT) + len(BALISE_DEBUT)
         fin = texte.index(BALISE_FIN)
@@ -166,20 +166,37 @@ def _environnement(extra_path: str = "") -> Dict[str, str]:
     return env
 
 
+def _cle_version_nvm(dossier: Path) -> Tuple[Tuple[int, ...], str]:
+    """Clé de tri numérique pour les versions Node sous ~/.nvm/versions/node/vX.Y.Z."""
+    nom = dossier.name
+    return (tuple(int(n) for n in re.findall(r"[0-9]+", nom)), nom)
+
+
 def _dossiers_utilisateur_copilot() -> List[Path]:
     """Emplacements courants des binaires npm/Node/utilisateur sous WSL/Linux non interactif."""
     maison = Path.home()
     candidats = [
         maison / ".local" / "bin",
         maison / ".npm-global" / "bin",
+        maison / ".npm-packages" / "bin",
+        maison / ".npm" / "bin",
         maison / "bin",
         maison / ".volta" / "bin",
         maison / ".bun" / "bin",
+        maison / ".local" / "share" / "pnpm",
         maison / ".local" / "share" / "fnm" / "aliases" / "default" / "bin",
+        maison / ".local" / "share" / "mise" / "shims",
+        maison / ".asdf" / "shims",
+        Path("/home/linuxbrew/.linuxbrew/bin"),
     ]
     nvm = maison / ".nvm" / "versions" / "node"
-    if nvm.is_dir():
-        candidats.extend(sorted((p / "bin" for p in nvm.iterdir() if (p / "bin").is_dir()), reverse=True))
+    try:
+        if nvm.is_dir():
+            versions = [p for p in nvm.iterdir() if (p / "bin").is_dir()]
+            versions.sort(key=_cle_version_nvm, reverse=True)
+            candidats.extend(p / "bin" for p in versions)
+    except OSError:
+        pass
     return candidats
 
 
@@ -216,7 +233,13 @@ def _resoudre_binaire(binaire: str, env: Dict[str, str]) -> Tuple[str, Dict[str,
 
 
 _DIAGNOSTICS_COPILOT = (
-    (re.compile(r"unknown option|unrecognized option|unexpected argument|invalid (?:option|argument|value)", re.I),
+    (re.compile(
+        r"(?:unknown|unrecognized|invalid|no such)\s+(?:option|flag)|"
+        r"unexpected\s+(?:argument|option|flag)|"
+        r"invalid\s+(?:argument|value)|"
+        r"flag\s+provided\s+but\s+not\s+defined",
+        re.I,
+    ),
      "option CLI non reconnue : vérifiez la version de Copilot CLI et SESSION_RETRO_MODEL / SESSION_RETRO_FUSION_TIER"),
     (re.compile(r"not logged in|authenticate|unauthorized|login required|copilot login|missing.*token|expired.*token", re.I),
      "authentification Copilot requise : vérifiez votre session GitHub Copilot dans WSL (copilot login)"),
@@ -225,20 +248,30 @@ _DIAGNOSTICS_COPILOT = (
     (re.compile(r"unknown model|invalid model|unsupported model|model .* not (?:found|available)|fusion.*(?:unavailable|not enabled|unsupported)", re.I),
      "modèle indisponible : vérifiez SESSION_RETRO_MODEL et SESSION_RETRO_FUSION_TIER"),
 )
-_MOTIF_OPTION_FUSION = re.compile(r"(?:unknown|unrecognized|invalid)\s+option|unexpected\s+argument", re.I)
+_MOTIF_OPTION_FUSION = re.compile(
+    r"(?:unknown|unrecognized|invalid|no such)\s+(?:option|flag)|"
+    r"unexpected\s+(?:argument|option|flag)|"
+    r"flag\s+provided\s+but\s+not\s+defined",
+    re.I,
+)
 
 
-def _diagnostic_copilot(stderr_brut: bytes) -> str:
-    """Indice fermé dérivé de stderr, sans jamais recopier de texte brut."""
-    texte = stderr_brut.decode("utf-8", errors="replace")[:4000]
+def _texte_sortie_erreur(stderr_brut: bytes, stdout_brut: bytes = b"") -> str:
+    morceaux = [m.decode("utf-8", errors="replace")[:4000] for m in (stderr_brut, stdout_brut) if m]
+    return "\n".join(morceaux)
+
+
+def _diagnostic_copilot(stderr_brut: bytes, stdout_brut: bytes = b"") -> str:
+    """Indice fermé dérivé de stderr/stdout en cas d'échec, sans jamais recopier de texte brut."""
+    texte = _texte_sortie_erreur(stderr_brut, stdout_brut)
     for motif, conseil in _DIAGNOSTICS_COPILOT:
         if motif.search(texte):
             return f" ({conseil})"
     return ""
 
 
-def _option_fusion_inconnue(stderr_brut: bytes) -> bool:
-    texte = stderr_brut.decode("utf-8", errors="replace")[:4000]
+def _option_fusion_inconnue(stderr_brut: bytes, stdout_brut: bytes = b"") -> bool:
+    texte = _texte_sortie_erreur(stderr_brut, stdout_brut)
     return "--fusion-tier" in texte and bool(_MOTIF_OPTION_FUSION.search(texte))
 
 
@@ -263,11 +296,13 @@ def appeler_copilot(
     fichier_usage = dossier_travail / f"{identifiant}.usage.json"
     env = {**_environnement(extra_path), "COPILOT_HOME": str(racine)}
     commande, env = _resoudre_binaire(binaire, env)
-    options_fusion = ("--fusion-tier", "--effort") if (modele == "fusion" and niveau_fusion) else ("--fusion-tier",)
+    modele_norm = modele.strip().lower()
+    niveau_norm = niveau_fusion.strip().lower()
+    options_fusion = ("--fusion-tier", "--effort") if (modele_norm == "fusion" and niveau_norm) else ("--fusion-tier",)
     try:
         for i, opt_fusion in enumerate(options_fusion):
             arguments = copilot_format.arguments_analyse(
-                racine, modele, niveau_fusion, identifiant, travail, fichier_usage, option_fusion=opt_fusion,
+                racine, modele_norm, niveau_norm, identifiant, travail, fichier_usage, option_fusion=opt_fusion,
             )
             resultat = subprocess.run(
                 [commande, "-p", prompt, *arguments],
@@ -279,9 +314,10 @@ def appeler_copilot(
             )
             tokens = copilot_format.tokens_usage(fichier_usage)
             if resultat.returncode != 0:
-                if i == 0 and len(options_fusion) > 1 and tokens is None and _option_fusion_inconnue(resultat.stderr):
+                if (i == 0 and len(options_fusion) > 1 and tokens is None
+                        and _option_fusion_inconnue(resultat.stderr, resultat.stdout)):
                     continue
-                indice = _diagnostic_copilot(resultat.stderr)
+                indice = _diagnostic_copilot(resultat.stderr, resultat.stdout)
                 raise ErreurAnalyse(
                     f"copilot a terminé avec le code {resultat.returncode}{indice}", lance=True, tokens=tokens
                 )

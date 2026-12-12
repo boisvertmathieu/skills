@@ -28,14 +28,14 @@ Le script utilise la session GitHub Copilot CLI de l'utilisateur dans WSL avec *
 python3 <DOSSIER_SKILL>/scripts/session_retro.py --status                              # état, file d'export, planification
 python3 <DOSSIER_SKILL>/scripts/session_retro.py --lister --heures 24                  # liste locale des sessions des dernières 24 h (sans réseau)
 python3 <DOSSIER_SKILL>/scripts/session_retro.py --rapport --heures 24                 # rapport local actionnable des dernières 24 h (Copilot, sans OTLP)
-python3 <DOSSIER_SKILL>/scripts/session_retro.py --rapport --heures 24 --inclure-analysees  # inclut aussi les sessions déjà traitées par le job quotidien
+python3 <DOSSIER_SKILL>/scripts/session_retro.py --rapport --heures 24 --inclure-analysees --inclure-en-cours  # inclut aussi les sessions déjà traitées ou encore en cours
 python3 <DOSSIER_SKILL>/scripts/session_retro.py --dry-run --heures 24                 # appelle Copilot, affiche la charge OTLP pseudonymisée sans export
 python3 <DOSSIER_SKILL>/scripts/session_retro.py --digest <id-session>                 # résumé local d'une session, sans appel au modèle
 bash <DOSSIER_SKILL>/scripts/install.sh     # installation idempotente (configuration, clé HMAC, planification)
 bash <DOSSIER_SKILL>/scripts/uninstall.sh   # désinstallation idempotente
 ```
 
-Quand l'utilisateur demande les constats de ses sessions Copilot de la dernière journée pour améliorer ses agents ou skills, lance `--lister --heures 24` puis `--rapport --heures 24` (ou ajoute `--inclure-analysees` si le job quotidien a déjà marqué ces sessions). `--rapport` fonctionne même avant `install.sh`, reste strictement local, synthétise les actions prioritaires et n'envoie rien au collecteur OTLP.
+Quand l'utilisateur demande les constats de ses sessions Copilot de la dernière journée pour améliorer ses agents ou skills, lance `--lister --heures 24` puis `--rapport --heures 24` (ajoute `--inclure-analysees` si le job quotidien a déjà marqué ces sessions, et `--inclure-en-cours` pour inclure les sessions de la journée encore ouvertes ou fermées sans `session.shutdown`). `--rapport` fonctionne même avant `install.sh`, reste strictement local, synthétise les actions prioritaires et n'envoie rien au collecteur OTLP.
 
 Le README du skill détaille la configuration (`~/.config/session-retro/config.env`), les plafonds et le texte de transparence destiné aux développeurs.
 

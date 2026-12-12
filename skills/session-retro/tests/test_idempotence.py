@@ -279,6 +279,99 @@ class TestIdempotence(TestAvecEnvironnement):
         self.assertIn("messages_utilisateur=", rapport["stdout"])
         self.assertIn("24 dernières heures", rapport["stdout"])
 
+    def test_inclure_en_cours_local_uniquement_et_aide_rapport(self):
+        identifiant = "66666666-6666-4666-8666-666666666666"
+        dossier = self.racine / "session-state" / identifiant
+        dossier.mkdir(parents=True)
+        maintenant = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        evenements = [
+            {"type": "session.start", "timestamp": maintenant, "id": "1", "parentId": None,
+             "data": {"sessionId": identifiant, "startTime": maintenant}},
+            {"type": "skill.invoked", "timestamp": maintenant, "id": "2", "parentId": "1",
+             "data": {"name": "skill-en-cours", "source": "personal-copilot", "trigger": "user-invoked"}},
+            {"type": "tool.execution_complete", "timestamp": maintenant, "id": "3", "parentId": "2",
+             "data": {"toolCallId": "t1", "toolName": "bash", "success": False, "error": "command not found"}},
+        ]
+        (dossier / "events.jsonl").write_text("\n".join(json.dumps(e) for e in evenements) + "\n", encoding="utf-8")
+
+        # Refusé en mode export OTLP
+        self.assertEqual(self.lancer("--inclure-en-cours")["code"], 2)
+        self.assertEqual(self.appels_copilot(), [])
+        self.assertEqual(self.collecteur.requetes, [])
+
+        # Sans --inclure-en-cours, --rapport l'ignore et indique l'option dans le Markdown
+        rapport_sans = self.lancer("--rapport", "--heures", "24")
+        self.assertEqual(rapport_sans["code"], 0, rapport_sans["stderr"])
+        self.assertIn("--inclure-en-cours", rapport_sans["stdout"])
+        self.assertNotIn("skill-en-cours", rapport_sans["stdout"])
+
+        # Avec --inclure-en-cours, --rapport l'inclut localement sans export ni marquage
+        rapport_avec = self.lancer("--rapport", "--heures", "24", "--inclure-en-cours")
+        self.assertEqual(rapport_avec["code"], 0, rapport_avec["stderr"])
+        self.assertIn("skill-en-cours", rapport_avec["stdout"])
+        self.assertEqual(self.collecteur.requetes, [])
+        self.assertEqual(self.etat_json()["sessions"], {})
+
+        # Idem avec --dry-run
+        dry = self.lancer("--dry-run", "--heures", "24", "--inclure-en-cours")
+        self.assertEqual(dry["code"], 0, dry["stderr"])
+        self.assertEqual(self.collecteur.requetes, [])
+        self.assertEqual(self.etat_json()["sessions"], {})
+        logs = json.loads(dry["stdout"])["resourceLogs"][0]["scopeLogs"][0]["logRecords"]
+        self.assertGreaterEqual(len(logs), 3)  # 2 de SESSION_A + 1 de skill-en-cours
+
+    def test_rapport_endpoint_fictif_casse_et_erreur_copilot_dans_markdown(self):
+        with mock.patch.dict(os.environ, {"SESSION_RETRO_OTLP_ENDPOINT": "https://OTLP.EXAMPLE.INVALID:4318"}):
+            statut = self.lancer("--status")
+            self.assertIn("valeur fictive, export désactivé", statut["stdout"])
+            self.assertIn("valeur fictive", statut["stderr"])
+
+            dry = self.lancer("--dry-run", "--session", SESSION_A)
+            self.assertIn("valeur fictive", dry["stderr"])
+
+            rapport = self.lancer("--rapport", "--session", SESSION_A)
+            self.assertEqual(rapport["code"], 0, rapport["stderr"])
+            self.assertNotIn("valeur fictive", rapport["stderr"])
+
+            # En mode normal, example.invalid en majuscules désactive bien l'export OTLP
+            normal = self.lancer("--session", SESSION_A)
+            self.assertEqual(normal["code"], 0, normal["stderr"])
+            self.assertEqual(self.collecteur.requetes, [])
+            self.assertEqual(len(list((self.etat / "file").glob("*.json"))), 1)
+
+        with mock.patch.dict(os.environ, {"FAKE_COPILOT_MODE": "echec"}):
+            rapport_err = self.lancer("--rapport", "--session", SESSION_A)
+        self.assertEqual(rapport_err["code"], 1)
+        self.assertIn("Rapport incomplet", rapport_err["stdout"])
+        self.assertIn("erreur(s) Copilot CLI", rapport_err["stdout"])
+
+    def test_session_illisible_oserror_sans_crash_ni_fuite_chemin(self):
+        import copilot_format
+
+        vrai_lire = copilot_format.lire_session
+
+        def lire_avec_erreur(disque, *args, **kwargs):
+            if disque.identifiant == SESSION_A:
+                raise PermissionError(13, "Permission denied", "/home/alice/secret/events.jsonl")
+            return vrai_lire(disque, *args, **kwargs)
+
+        with mock.patch.object(copilot_format, "lire_session", side_effect=lire_avec_erreur):
+            liste = self.lancer("--lister")
+            self.assertEqual(liste["code"], 0)
+            self.assertIn(SESSION_C, liste["stdout"])
+            self.assertNotIn("/home/alice/secret", liste["stdout"] + liste["stderr"])
+
+            digest = self.lancer("--digest", SESSION_A)
+            self.assertEqual(digest["code"], 1)
+            self.assertNotIn("/home/alice/secret", digest["stdout"] + digest["stderr"])
+
+            execution = self.lancer()
+            self.assertEqual(execution["code"], 0, execution["stderr"])
+            self.assertNotIn("/home/alice/secret", execution["stdout"] + execution["stderr"])
+            self.assertEqual(self.etat_json()["sessions"][SESSION_C]["statut"], "analysee")
+            self.assertNotIn(SESSION_A, self.etat_json()["sessions"])
+            self.assertEqual(self.etat_json()["derniere_execution"]["bilan"]["sessions_reportees"], 1)
+
     def test_rapport_sans_cle_hmac_mais_refuse_cle_non_privee(self):
         os.remove(self.env["SESSION_RETRO_HMAC_KEY_FILE"])
         rapport = self.lancer("--rapport", "--session", SESSION_A)
@@ -449,6 +542,53 @@ class TestCopilotEnEchec(TestAvecEnvironnement):
             resultat = self.lancer("--dry-run", "--session", SESSION_A)
         self.assertEqual(resultat["code"], 0, resultat["stderr"])
         self.assertEqual(self.etat_json()["derniere_execution"]["bilan"]["reponses_validees"], 1)
+
+    def test_repli_fusion_tier_flag_sur_stdout_nvm_tri_numerique_et_casse_modele(self):
+        import llm
+        from pathlib import Path
+
+        binaire = self.temp / "copilot-flag-stdout"
+        binaire.write_text(
+            "#!/usr/bin/env python3\n"
+            "import json, sys\n"
+            "args = sys.argv[1:]\n"
+            "if '--fusion-tier' in args:\n"
+            "    print('flag provided but not defined: --fusion-tier')\n"
+            "    sys.exit(1)\n"
+            "assert args[args.index('--model') + 1] == 'fusion'\n"
+            "assert '--effort' in args and args[args.index('--effort') + 1] == 'high'\n"
+            "print(json.dumps({'version': '1.0', 'findings': []}))\n",
+            encoding="utf-8",
+        )
+        binaire.chmod(0o700)
+        with mock.patch.dict(os.environ, {
+            "SESSION_RETRO_COPILOT_BIN": str(binaire),
+            "SESSION_RETRO_MODEL": " Fusion ",
+            "SESSION_RETRO_FUSION_TIER": " High ",
+        }):
+            resultat = self.lancer("--dry-run", "--session", SESSION_A)
+            statut = self.lancer("--status")
+        self.assertEqual(resultat["code"], 0, resultat["stderr"])
+        self.assertIn("Modèle : fusion high", statut["stdout"])
+
+        # Tri numérique NVM (v22 avant v9) et présence des dossiers WSL usuels
+        faux_home = self.temp / "home-nvm"
+        for ver in ("v9.0.0", "v18.20.0", "v22.2.0", "v22.10.0"):
+            (faux_home / ".nvm" / "versions" / "node" / ver / "bin").mkdir(parents=True)
+        with mock.patch.object(Path, "home", return_value=faux_home):
+            dossiers = llm._dossiers_utilisateur_copilot()
+        attendus = (
+            faux_home / ".local" / "share" / "mise" / "shims",
+            faux_home / ".asdf" / "shims",
+            faux_home / ".local" / "share" / "pnpm",
+            faux_home / ".npm-packages" / "bin",
+            faux_home / ".npm" / "bin",
+            Path("/home/linuxbrew/.linuxbrew/bin"),
+        )
+        for dossier in attendus:
+            self.assertIn(dossier, dossiers, dossier)
+        nvm_dossiers = [d.parent.name for d in dossiers if ".nvm" in d.parts]
+        self.assertEqual(nvm_dossiers, ["v22.10.0", "v22.2.0", "v18.20.0", "v9.0.0"])
 
 
 class TestSansCle(TestAvecEnvironnement):

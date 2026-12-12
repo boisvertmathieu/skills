@@ -81,7 +81,7 @@ def main():
         execution = Execution(cfg, dry_run=True, max_sessions=cfg.entier("SESSION_RETRO_MAX_SESSIONS"),
                               max_tokens=cfg.entier("SESSION_RETRO_MAX_TOKENS_RUN"))
         try:
-            with args.annotations.open(encoding="utf-8") as fichier:
+            with args.annotations.open(encoding="utf-8-sig") as fichier:
                 resultats = list(produire(fichier, args.racine, execution))
         except ValueError as exc:
             parser.error(str(exc))

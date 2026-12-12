@@ -385,6 +385,151 @@ class TestExtracteur(unittest.TestCase):
         self.assertEqual(len(extract.nettoyer("mot " * 300)), extract.LONGUEUR_EXTRAIT)
         self.assertEqual(extract.nettoyer("x" * 1000), "[valeur_longue]")
 
+    def test_nettoyer_contournements_et_ponctuation_chemins(self):
+        # Clés SECRET_KEY / AUTH_KEY / SSH_KEY / SIGNING_KEY / ENCRYPTION_KEY
+        for cle in (
+            "SECRET_KEY", "DJANGO_SECRET_KEY", "JWT_SECRET_KEY",
+            "AUTH_KEY", "SSH_KEY", "SIGNING_KEY", "ENCRYPTION_KEY",
+        ):
+            self.assertEqual(extract.nettoyer(f"{cle}=mysecret123"), f"{cle}=[secret]", cle)
+        # Arguments CLI séparés par un espace et curl -u
+        self.assertEqual(extract.nettoyer("cli --token mysecret123 --verbose"), "cli --token [secret] --verbose")
+        self.assertEqual(extract.nettoyer("cli --password hunter2"), "cli --password [secret]")
+        self.assertEqual(extract.nettoyer("cli --api-key mykey123"), "cli --api-key [secret]")
+        self.assertEqual(extract.nettoyer("cli --secret mysecret123"), "cli --secret [secret]")
+        self.assertEqual(extract.nettoyer("curl -u alice:hunter2 https://api.test"), "curl -u [secret] https://api.test")
+        self.assertEqual(extract.nettoyer('curl -u "alice:hunter2" https://api.test'), "curl -u [secret] https://api.test")
+        self.assertEqual(extract.nettoyer("curl -ualice:hunter2 https://api.test"), "curl -u[secret] https://api.test")
+        self.assertEqual(extract.nettoyer("curl --user alice:hunter2 https://api.test"), "curl --user [secret] https://api.test")
+        # Ne pas masquer les drapeaux bénins
+        self.assertEqual(extract.nettoyer("session_retro --max-tokens 500"), "session_retro --max-tokens 500")
+        self.assertEqual(extract.nettoyer("git push -u origin main"), "git push -u origin main")
+        # En-têtes Cookie / Set-Cookie
+        self.assertEqual(
+            extract.nettoyer('curl -H "Cookie: sid=abc123; csrf=xyz789" https://api.test'),
+            'curl -H "Cookie: [secret]" https://api.test',
+        )
+        self.assertEqual(
+            extract.nettoyer("HTTP/1.1 200 OK\nSet-Cookie: session=abc123; HttpOnly\nContent-Type: text/plain"),
+            "HTTP/1.1 200 OK Set-Cookie: [secret] Content-Type: text/plain",
+        )
+        self.assertEqual(extract.nettoyer('{"Set-Cookie": "sid=abc123"}'), '{"Set-Cookie": [secret]}')
+        # Clés Stripe et signatures SAS
+        for stripe in ("sk_live_51Abcdef1234567890", "sk_test_51Abcdef1234567890", "rk_live_51Abcdef1234567890"):
+            self.assertEqual(extract.nettoyer(stripe), "[secret]", stripe)
+        self.assertEqual(
+            extract.nettoyer("https://acct.blob.core.windows.net/c/f?sv=2022&sig=AbCdEf%2B123%3D&sp=r"),
+            "https://acct.blob.core.windows.net/c/f?sv=2022&sig=[secret]&sp=r",
+        )
+        self.assertEqual(
+            extract.nettoyer("https://acct.blob.core.windows.net/c/f?sig=AbCdEf123"),
+            "https://acct.blob.core.windows.net/c/f?sig=[secret]",
+        )
+        # Ponctuation délimitante préservée sur les chemins
+        self.assertEqual(extract.nettoyer('"/home/alice"'), '"~"')
+        self.assertEqual(extract.nettoyer("'/home/alice/app.py'"), "'~/app.py'")
+        self.assertEqual(extract.nettoyer("(/mnt/c/Users/alice)"), "(~)")
+        self.assertEqual(extract.nettoyer('"/mnt/c/Users/alice/code"'), '"~/code"')
+        self.assertEqual(extract.nettoyer(r"(C:\Users\alice)"), "(~)")
+        self.assertEqual(extract.nettoyer(r"C:\Users\alice: denied"), "~: denied")
+        self.assertEqual(extract.nettoyer(r'"\\wsl.localhost\Ubuntu\home\alice"'), '"~"')
+        self.assertEqual(extract.nettoyer(r"(\\wsl.localhost\Ubuntu\home\alice\src)"), r"(~\src)")
+        self.assertEqual(extract.nettoyer("/Users/alice.smith/code, /home/bob;"), "~/code, ~;")
+
+    def test_variantes_format_copilot_et_parent_agents_et_oserror(self):
+        with tempfile.TemporaryDirectory() as temp:
+            base = Path(temp)
+            racine = base / "copilot-home"
+            projet = base / "mon-projet"
+            sous_dossier = projet / "packages" / "api" / "src"
+            sous_dossier.mkdir(parents=True)
+            (projet / ".git").mkdir()
+            agent_fichier = projet / ".github" / "agents" / "agent-projet.agent.md"
+            agent_fichier.parent.mkdir(parents=True)
+            agent_fichier.write_text("# contenu secret jamais lu", encoding="utf-8")
+            agent_fichier.chmod(0o000)  # prouve que le contenu n'est jamais lu
+
+            agent_claude = projet / ".claude" / "agents" / "agent-claude.md"
+            agent_claude.parent.mkdir(parents=True)
+            agent_claude.write_text("# claude", encoding="utf-8")
+
+            try:
+                dossier = racine / "session-state" / "variantes"
+                dossier.mkdir(parents=True)
+                evenements = [
+                    {"type": "session.start", "timestamp": "2026-11-02T10:00:00Z",
+                     "data": {"startTime": "2026-11-02T10:00:00Z", "context": {"cwd": str(sous_dossier)}}},
+                    {"type": "subagent.selected", "timestamp": "2026-11-02T10:00:01Z",
+                     "data": {"name": "agent-projet"}},
+                    {"type": "skill.invoked", "timestamp": "2026-11-02T10:00:02Z",
+                     "data": {"skillName": "mon-skill", "source": "project", "trigger": "user-invoked"}},
+                    {"type": "tool.execution_start", "timestamp": "2026-11-02T10:00:03Z",
+                     "data": {"toolCallId": "t1", "toolName": "bash"}},
+                    {"type": "tool.execution_complete", "timestamp": "2026-11-02T10:00:04Z",
+                     "data": {"toolCallId": "t1", "error": {"message": "exit code 127"}}},
+                    {"type": "permission.completed", "timestamp": "2026-11-02T10:00:05Z",
+                     "data": {"result": "denied"}},
+                    {"type": "permission.completed", "timestamp": "2026-11-02T10:00:06Z",
+                     "data": {"decision": "reject"}},
+                    {"type": "permission.completed", "timestamp": "2026-11-02T10:00:07Z",
+                     "data": {"result": {"decision": "allow"}}},
+                    {"type": "assistant.usage", "timestamp": "2026-11-02T10:00:08Z",
+                     "data": {"usage": {"promptTokens": 300, "completionTokens": 100}}},
+                    {"type": "subagent.started", "timestamp": "2026-11-02T10:00:09Z",
+                     "data": {"name": "agent-claude", "toolCallId": "sub1"}},
+                    {"type": "subagent.completed", "timestamp": "2026-11-02T10:00:15Z",
+                     "data": {"name": "agent-claude", "toolCallId": "sub1",
+                              "usage": {"prompt_tokens": 200, "completion_tokens": 50}}},
+                    {"type": "session.error", "timestamp": "2026-11-02T10:00:16Z",
+                     "data": {"errorType": "timeout"}},
+                    {"type": "session.shutdown", "timestamp": "2026-11-02T10:00:20Z",
+                     "data": {"shutdownType": "routine"}},
+                ]
+                (dossier / "events.jsonl").write_text("\n".join(map(json.dumps, evenements)), encoding="utf-8")
+
+                # Lien cassé dans session-state ne doit pas faire planter lister_sessions()
+                casse = racine / "session-state" / "lien-casse"
+                casse.mkdir(parents=True)
+                (casse / "events.jsonl").symlink_to(base / "inexistant.jsonl")
+
+                sessions = copilot_format.lister_sessions(racine)
+                self.assertEqual([s.identifiant for s in sessions], ["variantes"])
+
+                lue = copilot_format.lire_session(sessions[0], racine)
+                self.assertEqual(lue.agents_connus["agent-projet"], "projet")
+                self.assertEqual(lue.agents_connus["agent-claude"], "projet")
+
+                extraction = extract.extraire(lue)
+                par_nom = {c.nom: c for c in extraction.cibles}
+                self.assertEqual(par_nom["agent-projet"].origine, "projet")
+                self.assertEqual(par_nom["agent-projet"].compteurs["refus_permission"], 2)
+                self.assertEqual(par_nom["agent-projet"].signaux.get("delai_depasse"), 1)
+                self.assertEqual(par_nom["mon-skill"].compteurs["echecs_outils"], 1)
+                self.assertEqual(par_nom["mon-skill"].signaux.get("commande_introuvable"), 1)
+                self.assertEqual(par_nom["mon-skill"].compteurs["tokens"], 400)
+                self.assertEqual(par_nom["agent-claude"].origine, "projet")
+                self.assertEqual(par_nom["agent-claude"].compteurs["tokens"], 250)
+            finally:
+                agent_fichier.chmod(0o600)
+
+    def test_normalisation_casse_modele_et_fusion_tier(self):
+        import config
+        from unittest import mock
+
+        arguments = copilot_format.arguments_analyse(
+            FIXTURES, " Fusion ", " High ", "id", Path("/tmp/x"), Path("/tmp/u.json")
+        )
+        self.assertEqual(arguments[arguments.index("--model") + 1], "fusion")
+        self.assertEqual(arguments[arguments.index("--fusion-tier") + 1], "high")
+        with mock.patch.dict("os.environ", {"SESSION_RETRO_MODEL": " Fusion ", "SESSION_RETRO_FUSION_TIER": " High "}):
+            cfg = config.charger()
+            self.assertEqual(cfg.modele, "fusion")
+            self.assertEqual(cfg.niveau_fusion, "high")
+            self.assertFalse(any("FUSION_TIER" in a for a in cfg.avertissements))
+        with mock.patch.dict("os.environ", {"SESSION_RETRO_MODEL": " Fusion ", "SESSION_RETRO_FUSION_TIER": "Turbo"}):
+            cfg = config.charger()
+            self.assertTrue(any("FUSION_TIER" in a for a in cfg.avertissements))
+
 
 if __name__ == "__main__":
     unittest.main()

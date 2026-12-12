@@ -21,21 +21,59 @@ CARACTERES_PAR_TOKEN = 3.5
 
 # Indices fermés, déduits localement des erreurs. Jamais d'argument ou de message brut.
 _INDICES_ERREUR = (
-    ("commande_introuvable", re.compile(r"command not found|commande introuvable|is not recognized as .*command|no such executable|executable file not found", re.I)),
-    ("acces_refuse", re.compile(r"permission denied|access denied|accès refusé|\bEACCES\b|\bEPERM\b", re.I)),
-    ("fichier_absent", re.compile(r"no such file or directory|aucun fichier ou dossier|\bENOENT\b", re.I)),
-    ("delai_depasse", re.compile(r"timed? out|timeout|délai dépassé|\bETIMEDOUT\b", re.I)),
-    ("option_invalide", re.compile(r"unknown (?:option|flag)|unrecognized (?:option|arguments?)|unexpected argument|invalid (?:option|argument|flag)|option inconnue", re.I)),
-    ("dependance_manquante", re.compile(r"no module named|cannot find module|module not found|import ?error|package .+ not found", re.I)),
-    ("erreur_syntaxe", re.compile(r"syntax ?error|parse error|jsondecodeerror|invalid json|unexpected token|erreur de syntaxe", re.I)),
-    ("authentification_requise", re.compile(r"unauthorized|authentication failed|not logged in|invalid token|expired token|(?:HTTP(?:/[0-9.]+)?|status(?:\s+code)?)\s*[:=]?\s*(?:401|403)\b|\b403\s+forbidden\b", re.I)),
-    ("erreur_reseau", re.compile(r"connection refused|\bECONNREFUSED\b|\bECONNRESET\b|could not resolve|name or service not known|\bENOTFOUND\b|certificate verify failed|network is unreachable", re.I)),
+    ("commande_introuvable", re.compile(
+        r"command not found|commande introuvable|is not recognized as .*command|no such executable|"
+        r"executable file not found|not found in \$?PATH|"
+        r"\bexit(?:ed with)? (?:code|status)\s*[:=]?\s*127\b|code de sortie\s*[:=]?\s*127\b",
+        re.I,
+    )),
+    ("acces_refuse", re.compile(
+        r"permission denied|access denied|accès refusé|operation not permitted|read-only file system|"
+        r"\bEACCES\b|\bEPERM\b|\bEROFS\b",
+        re.I,
+    )),
+    ("fichier_absent", re.compile(
+        r"no such file or directory|aucun fichier ou dossier|cannot find the (?:path|file) specified|"
+        r"file not found|filenotfounderror|path does not exist|\bENOENT\b",
+        re.I,
+    )),
+    ("delai_depasse", re.compile(r"timed? out|timeout|délai dépassé|deadline exceeded|\bETIMEDOUT\b|\bETIME\b", re.I)),
+    ("option_invalide", re.compile(
+        r"unknown (?:option|flag)|unrecognized (?:option|arguments?|flags?)|unexpected (?:argument|flag|option)|"
+        r"invalid (?:option|argument|flag)|option inconnue|flag provided but not defined|no such option",
+        re.I,
+    )),
+    ("dependance_manquante", re.compile(
+        r"no module named|cannot find (?:module|package)|module not found|\bERR_MODULE_NOT_FOUND\b|"
+        r"modulenotfounderror|import ?error|package .+ not found|"
+        r"could not find a version that satisfies|no matching distribution found|missing (?:dependency|dependencies|package)",
+        re.I,
+    )),
+    ("erreur_syntaxe", re.compile(
+        r"syntax ?error|indentationerror|taberror|invalid syntax|parse error|jsondecodeerror|"
+        r"invalid json|unexpected (?:token|end of json input|eof)|erreur de syntaxe",
+        re.I,
+    )),
+    ("authentification_requise", re.compile(
+        r"unauthorized|authentication (?:failed|required)|not logged in|invalid token|expired token|"
+        r"bad credentials|invalid credentials|login required|\b401\s+unauthorized\b|\b403\s+forbidden\b|"
+        r"(?:HTTP(?:/[0-9.]+)?|status(?:\s+code)?)\s*[:=]?\s*(?:401|403)\b",
+        re.I,
+    )),
+    ("erreur_reseau", re.compile(
+        r"connection (?:refused|reset)|\bECONNREFUSED\b|\bECONNRESET\b|\bEHOSTUNREACH\b|\bEAI_AGAIN\b|"
+        r"could not resolve|name or service not known|temporary failure in name resolution|getaddrinfo|"
+        r"\bENOTFOUND\b|certificate verify failed|unable to get local issuer certificate|"
+        r"self[- ]signed certificate|network is unreachable",
+        re.I,
+    )),
 )
 
 # Défense en profondeur pour les extraits facultatifs ; ce n'est pas une anonymisation.
 _REMPLACEMENTS: List[Tuple["re.Pattern[str]", str]] = [
     (re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----.*?(?:-----END [A-Z ]*PRIVATE KEY-----|\Z)", re.S), "[cle_privee]"),
     (re.compile(r"\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})"), "[secret]"),
+    (re.compile(r"\b(?:[sr]k_(?:live|test)|whsec)_[A-Za-z0-9_-]{10,}"), "[secret]"),
     (re.compile(r"\bsk-[A-Za-z0-9_-]{16,}"), "[secret]"),
     (re.compile(r"\b(?:glpat|pypi)-[A-Za-z0-9_-]{16,}"), "[secret]"),
     (re.compile(r"\b(?:npm|hf)_[A-Za-z0-9_-]{16,}"), "[secret]"),
@@ -46,26 +84,54 @@ _REMPLACEMENTS: List[Tuple["re.Pattern[str]", str]] = [
     (
         re.compile(
             r'''(?i)\b(authorization["']?\s*[:=]\s*)'''
-            r'''(?:(?:bearer|basic|token|digest|apikey)\s+)?(?:"[^"]*"|'[^']*'|\S+)'''
+            r'''(?:(?:bearer|basic|token|digest|apikey)\s+)?(?:"[^"]*"|'[^']*'|[^\s"']+)'''
         ),
+        r"\1[secret]",
+    ),
+    (
+        re.compile(r'''(?i)\b((?:set-)?cookie["']?\s*:\s*)(?:"[^"\r\n]*"|'[^'\r\n]*'|[^"'\r\n]+)'''),
         r"\1[secret]",
     ),
     (re.compile(r"(?i)\b(bearer|basic)\s+[A-Za-z0-9._~+/=-]{8,}"), r"\1 [secret]"),
     (
         re.compile(
-            r'''(?i)((?:[A-Za-z0-9_-]*[_-])?(?:password|passwd|pwd|secret|token|(?:api|access|account|private)[_-]?key|'''
-            r'''client[_-]?secret|x-api-key|mot[_ ]de[_ ]passe))'''
+            r'''(?i)((?:^|[\s(])--(?:[a-z0-9_-]{1,64}[_-])?(?:(?:api|access|account|private|secret|auth|signing|ssh|encryption|'''
+            r'''master|session|jwt|hmac)[_-]?key|client[_-]?secret|password|passwd|pwd|secret|token|cookie)\s+)'''
+            r'''(?:"[^"]*"|'[^']*'|[^\s"']+)'''
+        ),
+        r"\1[secret]",
+    ),
+    (
+        re.compile(
+            r'''(?i)((?:^|[\s(])(?:-u|--user)(?:\s+|=))'''
+            r'''(?:"[^"\r\n:]+:[^"\r\n]*"|'[^'\r\n:]+:[^'\r\n]*'|[^\s"':]+:[^\s"']*)'''
+        ),
+        r"\1[secret]",
+    ),
+    (
+        re.compile(
+            r'''(?i)(\bcurl\b[^\r\n]{0,200}?\s-u)'''
+            r'''(?:"[^"\r\n:]+:[^"\r\n]*"|'[^'\r\n:]+:[^'\r\n]*'|[^\s"':]+:[^\s"']*)'''
+        ),
+        r"\1[secret]",
+    ),
+    (
+        re.compile(
+            r'''(?i)(?<![A-Za-z0-9_-])((?:[A-Za-z0-9_-]{0,64}[_-])?(?:(?:api|access|account|private|secret|auth|signing|ssh|encryption|'''
+            r'''master|session|jwt|hmac)[_-]?key|client[_-]?secret|password|passwd|pwd|secret|token|'''
+            r'''x-api-key|mot[_ ]de[_ ]passe))'''
             r'''(["']?\s*[:=]\s*)(?:"[^"]*"|'[^']*'|\S+)'''
         ),
         r"\1\2[secret]",
     ),
+    (re.compile(r"(?i)([?&](?:sig|signature|x-amz-signature|x-amz-security-token|x-goog-signature)=)[^&\s\"'<>)]+"), r"\1[secret]"),
     (re.compile(r"\b([A-Za-z][A-Za-z0-9+.-]*://)[^/\s@]+@"), r"\1[identifiants]@"),
     (re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}"), "[courriel]"),
     (re.compile(r"\b[A-Za-z0-9+/_=-]{40,}\b"), "[valeur_longue]"),
-    (re.compile(r"(?i)/mnt/[a-z]/Users/[^/\s]+"), "~"),
-    (re.compile(r"(?i)(?:\\|/){2}wsl(?:\.localhost|\$)(?:\\|/)[^\\/\s]+(?:\\|/)home(?:\\|/)[^\\/\s]+"), "~"),
-    (re.compile(r"(?i)\b[A-Z]:(?:\\|/)Users(?:\\|/)[^\\/\s]+"), "~"),
-    (re.compile(r"(?:/home|/Users)/[^/\s]+"), "~"),
+    (re.compile(r'''(?i)/mnt/[a-z]/Users/[^/\s"'(),;:]+'''), "~"),
+    (re.compile(r'''(?i)(?:\\|/){2}wsl(?:\.localhost|\$)(?:\\|/)[^\\/\s"'(),;:]+(?:\\|/)home(?:\\|/)[^\\/\s"'(),;:]+'''), "~"),
+    (re.compile(r'''(?i)\b[A-Z]:(?:\\|/)Users(?:\\|/)[^\\/\s"'(),;:]+'''), "~"),
+    (re.compile(r'''(?:/home|/Users)/[^/\s"'(),;:]+'''), "~"),
 ]
 
 

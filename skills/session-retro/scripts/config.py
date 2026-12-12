@@ -22,6 +22,13 @@ from urllib.parse import urlsplit
 
 VERSION = "1.1.0"
 DOSSIER_SKILL = Path(__file__).resolve().parent.parent
+AVERTISSEMENT_ENDPOINT_FICTIF = (
+    "SESSION_RETRO_OTLP_ENDPOINT est encore la valeur fictive : l'export ira dans la file locale."
+)
+
+
+def est_endpoint_fictif(url: str) -> bool:
+    return "example.invalid" in url.lower()
 
 
 def _xdg(variable: str, defaut: str) -> Path:
@@ -169,6 +176,14 @@ class Config:
         # « 1 » était la valeur par défaut en 1.0, pas un consentement à l'envoi.
         return self.texte("SESSION_RETRO_EXCERPTS").strip() == "copilot"
 
+    @property
+    def modele(self) -> str:
+        return self.texte("SESSION_RETRO_MODEL").strip().lower()
+
+    @property
+    def niveau_fusion(self) -> str:
+        return self.texte("SESSION_RETRO_FUSION_TIER").strip().lower()
+
     def endpoint_logs(self) -> str:
         base = self.texte("SESSION_RETRO_OTLP_ENDPOINT").rstrip("/")
         return base if base.endswith("/v1/logs") else base + "/v1/logs"
@@ -215,6 +230,8 @@ def charger(fichier: Optional[Path] = None) -> Config:
     for cle in DEFAUTS:
         if cle in os.environ:
             valeurs[cle] = os.environ[cle]
+    valeurs["SESSION_RETRO_MODEL"] = valeurs["SESSION_RETRO_MODEL"].strip().lower()
+    valeurs["SESSION_RETRO_FUSION_TIER"] = valeurs["SESSION_RETRO_FUSION_TIER"].strip().lower()
     config = Config(valeurs, dossier_configuration=chemin_fichier.parent)
     if config.extraits:
         config.avertissements.append("extraits activés : le résumé destiné à Copilot peut contenir du texte de session.")
@@ -226,9 +243,9 @@ def charger(fichier: Optional[Path] = None) -> Config:
         config.avertissements.append(
             "SESSION_RETRO_OTLP_COMPRESSION inconnu : envoi sans compression (valeurs reconnues : none, gzip)."
         )
-    if (config.texte("SESSION_RETRO_MODEL").strip() == "fusion"
-            and config.texte("SESSION_RETRO_FUSION_TIER").strip()
-            and config.texte("SESSION_RETRO_FUSION_TIER").strip().lower() not in ("standard", "high", "max")):
+    if (config.modele == "fusion"
+            and config.niveau_fusion
+            and config.niveau_fusion not in ("standard", "high", "max")):
         config.avertissements.append(
             "SESSION_RETRO_FUSION_TIER inhabituel pour fusion (valeurs attendues : standard, high, max)."
         )
@@ -244,14 +261,14 @@ def charger(fichier: Optional[Path] = None) -> Config:
             config.avertissements.append(
                 f"{cle_entier} non numérique : valeur par défaut utilisée ({DEFAUTS[cle_entier]})."
             )
-    if "example.invalid" in config.texte("SESSION_RETRO_OTLP_ENDPOINT"):
-        config.avertissements.append(
-            "SESSION_RETRO_OTLP_ENDPOINT est encore la valeur fictive : l'export ira dans la file locale."
-        )
+    if est_endpoint_fictif(config.texte("SESSION_RETRO_OTLP_ENDPOINT")):
+        config.avertissements.append(AVERTISSEMENT_ENDPOINT_FICTIF)
     return config
 
 
-def avertir(config: Config) -> None:
+def avertir(config: Config, *, ignorer_endpoint_fictif: bool = False) -> None:
     for message in config.avertissements:
+        if ignorer_endpoint_fictif and message == AVERTISSEMENT_ENDPOINT_FICTIF:
+            continue
         print(f"avertissement : {message}", file=sys.stderr)
     config.avertissements.clear()
