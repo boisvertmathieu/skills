@@ -3,6 +3,7 @@
 # (Windows PowerShell 5.1 lit les fichiers sans BOM comme ANSI).
 param(
   [string]$Distro = "",
+  [string]$Utilisateur = "",
   [string]$Script = "",
   [string]$Heure = "12:40",
   [string]$Nom = "session-retro",
@@ -25,7 +26,11 @@ if ($Supprimer) {
 if (-not $Distro) { throw "Parametre -Distro requis" }
 if (-not $Script) { throw "Parametre -Script requis" }
 
-$argumentsWsl = '-d "{0}" -- /bin/bash "{1}"' -f $Distro, $Script
+if ($Utilisateur) {
+  $argumentsWsl = '-d "{0}" -u "{1}" -- /bin/bash "{2}"' -f $Distro, $Utilisateur, $Script
+} else {
+  $argumentsWsl = '-d "{0}" -- /bin/bash "{1}"' -f $Distro, $Script
+}
 $action = New-ScheduledTaskAction -Execute "wsl.exe" -Argument $argumentsWsl
 $declencheur = New-ScheduledTaskTrigger -Daily -At $Heure
 # StartWhenAvailable : rattrape l'execution manquee (equivalent de Persistent=true).

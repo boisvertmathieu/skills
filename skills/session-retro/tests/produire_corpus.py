@@ -62,14 +62,22 @@ def main():
     parser.add_argument("--racine", type=Path, default=TESTS / "fixtures/copilot-home")
     parser.add_argument("--copilot", default=str(TESTS / "fake_copilot.py"),
                         help="binaire à appeler, un vrai Copilot transmet les résumés au service de modèles")
+    parser.add_argument("--copilot-home", type=Path, default=None,
+                        help="COPILOT_HOME pour l'authentification CLI (défaut : dossier temporaire isolé)")
+    parser.add_argument("--modele", default=config.DEFAUTS["SESSION_RETRO_MODEL"])
+    parser.add_argument("--niveau-fusion", default=config.DEFAUTS["SESSION_RETRO_FUSION_TIER"])
     args = parser.parse_args()
     with tempfile.TemporaryDirectory() as dossier:
         cle = Path(dossier) / "hmac.key"
         generer_cle(cle)
-        cfg = config.Config({"SESSION_RETRO_HMAC_KEY_FILE": str(cle), "SESSION_RETRO_STATE_DIR": dossier,
-                             "SESSION_RETRO_COPILOT_BIN": args.copilot, "SESSION_RETRO_COPILOT_HOME": dossier,
-                             "SESSION_RETRO_DEV_ID_SOURCE": "user", "SESSION_RETRO_EXCERPTS": "0",
-                             "SESSION_RETRO_NOMS_AUTORISES_FILE": str(Path(dossier) / "noms")})
+        cfg = config.Config({
+            "SESSION_RETRO_HMAC_KEY_FILE": str(cle), "SESSION_RETRO_STATE_DIR": dossier,
+            "SESSION_RETRO_COPILOT_BIN": args.copilot,
+            "SESSION_RETRO_COPILOT_HOME": str(args.copilot_home or dossier),
+            "SESSION_RETRO_MODEL": args.modele, "SESSION_RETRO_FUSION_TIER": args.niveau_fusion,
+            "SESSION_RETRO_DEV_ID_SOURCE": "user", "SESSION_RETRO_EXCERPTS": "0",
+            "SESSION_RETRO_NOMS_AUTORISES_FILE": str(Path(dossier) / "noms"),
+        })
         execution = Execution(cfg, dry_run=True, max_sessions=cfg.entier("SESSION_RETRO_MAX_SESSIONS"),
                               max_tokens=cfg.entier("SESSION_RETRO_MAX_TOKENS_RUN"))
         try:

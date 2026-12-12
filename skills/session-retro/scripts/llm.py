@@ -8,6 +8,7 @@ $defs/sortie_modele. Toute autre réponse est rejetée.
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import subprocess
 import uuid
@@ -59,25 +60,37 @@ def octets_disponibles(consignes: str) -> int:
     return TAILLE_ARGUMENT_MAX - len(construire_prompt(consignes, {}).encode("utf-8")) + len("{}")
 
 
+def catalogue_suggestions(chemin: Path = DOSSIER_SKILL / "SKILL.md") -> Dict[str, str]:
+    """Table code -> description lue depuis les consignes de SKILL.md."""
+    try:
+        consignes = consignes_classification(chemin)
+    except (OSError, ErreurAnalyse):
+        return {}
+    return {
+        code: sens.strip()
+        for code, sens in re.findall(r"^\| `([A-Z_]+)` \| ([^|\n]+) \|", consignes, re.M)
+    }
+
+
 def constat_etaye(finding: Dict[str, Any], cible: Dict[str, Any]) -> bool:
     """Écarte les contradictions vérifiables sans déduire le sens d'un message absent."""
-    compteurs = cible["compteurs"]
-    signaux = cible["signaux"]
+    compteurs = cible.get("compteurs", {})
+    signaux = cible.get("signaux", {})
     type_ = finding["type"]
     if "AUCUNE_ACTION" in finding["suggestions"] and len(finding["suggestions"]) != 1:
         return False
     if type_ == "blocage_permission":
-        return compteurs["refus_permission"] > 0
+        return compteurs.get("refus_permission", 0) > 0
     if type_ == "interruption_utilisateur":
         return signaux.get("interruptions_utilisateur", 0) > 0
     if type_ == "echec_execution":
-        return compteurs["echecs_outils"] + compteurs["erreurs"] > 0
+        return compteurs.get("echecs_outils", 0) + compteurs.get("erreurs", 0) > 0
     if type_ == "bonne_delegation":
         return cible["type"] == "agent" and signaux.get("agents_termines", 0) > 0
     if type_ == "boucle_ou_repetition":
-        return signaux.get("serie_echecs_max", 0) >= 2 or compteurs["invocations"] >= 2
+        return signaux.get("serie_echecs_max", 0) >= 2 or compteurs.get("invocations", 0) >= 2
     if type_ == "cout_excessif":
-        return compteurs["tokens"] > 0 or (compteurs["appels_outils"] >= 2 and compteurs["duree_s"] > 0)
+        return compteurs.get("tokens", 0) > 0 or (compteurs.get("appels_outils", 0) >= 2 and compteurs.get("duree_s", 0) > 0)
 
     avis = any(e["e"] in ("message_utilisateur", "reaction_utilisateur") and e.get("extrait")
                for e in cible["chronologie"])
@@ -86,23 +99,29 @@ def constat_etaye(finding: Dict[str, Any], cible: Dict[str, Any]) -> bool:
     if type_ in TYPES_AVEC_EXTRAIT:
         return avis
     evenements = {e["e"] for e in cible["chronologie"]}
-    issue = bool(signaux.get("agents_termines")) or ("reponse_finale" in evenements and ("outil_ok" in evenements or avis))
+    outils_reussis = (
+        compteurs.get("appels_outils", 0)
+        - compteurs.get("echecs_outils", 0)
+        - signaux.get("outils_indetermines", 0)
+    )
+    a_reponse = "reponse_finale" in evenements or signaux.get("reponses_finales", 0) > 0
+    issue = bool(signaux.get("agents_termines")) or (a_reponse and ("outil_ok" in evenements or outils_reussis > 0 or avis))
     obstacles = ("echecs_outils", "erreurs", "interruptions", "refus_permission")
     if type_ == "reussite_directe":
-        return (issue and not any(compteurs[k] for k in obstacles)
+        return (issue and not any(compteurs.get(k, 0) for k in obstacles)
                 and not signaux.get("agents_sans_fin") and not signaux.get("outils_indetermines"))
     if type_ == "gain_efficacite":
-        return issue and compteurs["appels_outils"] >= 2 and compteurs["duree_s"] > 0
+        return issue and compteurs.get("appels_outils", 0) >= 2 and compteurs.get("duree_s", 0) > 0
     if type_ == "autre":
         if finding["categorie"] == "bon_coup":
             return issue
-        return avis or any(compteurs[k] for k in obstacles)
+        return avis or any(compteurs.get(k, 0) for k in obstacles)
     return False
 
 
 def lire_reponse(texte: str, schema: Dict[str, Any], refs: Set[str]) -> Tuple[Optional[Dict[str, Any]], List[str]]:
     """Analyse stricte de la réponse du modèle. Retourne (sortie, erreurs)."""
-    brut = texte.strip()
+    brut = texte.lstrip("\ufeff").strip()
     if brut.startswith("```"):
         lignes = brut.splitlines()
         if len(lignes) >= 2 and lignes[-1].strip() == "```":
@@ -135,11 +154,81 @@ class ResultatAnalyse:
     tokens: Optional[int] = None
 
 
-def _environnement() -> Dict[str, str]:
+def _environnement(extra_path: str = "") -> Dict[str, str]:
     """Environnement du processus d'analyse : sans OpenTelemetry, pour ne pas compter l'analyse elle-même."""
     env = {k: v for k, v in os.environ.items() if not k.startswith(("OTEL_", "COPILOT_OTEL_", "SESSION_RETRO_"))}
     env["NO_COLOR"] = "1"
+    if extra_path:
+        morceaux = [os.path.expanduser(p) for p in extra_path.split(os.pathsep) if p.strip()]
+        if morceaux:
+            existant = env.get("PATH", "")
+            env["PATH"] = os.pathsep.join(morceaux + ([existant] if existant else []))
     return env
+
+
+def _dossiers_utilisateur_copilot() -> List[Path]:
+    """Emplacements courants des binaires npm/Node/utilisateur sous WSL/Linux non interactif."""
+    maison = Path.home()
+    candidats = [
+        maison / ".local" / "bin",
+        maison / ".npm-global" / "bin",
+        maison / "bin",
+        maison / ".volta" / "bin",
+        maison / ".bun" / "bin",
+        maison / ".local" / "share" / "fnm" / "aliases" / "default" / "bin",
+    ]
+    nvm = maison / ".nvm" / "versions" / "node"
+    if nvm.is_dir():
+        candidats.extend(sorted((p / "bin" for p in nvm.iterdir() if (p / "bin").is_dir()), reverse=True))
+    return candidats
+
+
+def _resoudre_binaire(binaire: str, env: Dict[str, str]) -> Tuple[str, Dict[str, str]]:
+    """Résout un nom nu (ex. copilot) et node dans les dossiers utilisateur WSL si absents du PATH."""
+    resolu = binaire
+    ajouts: List[str] = []
+    dossiers = _dossiers_utilisateur_copilot()
+    if os.sep not in binaire and "/" not in binaire and not shutil.which(binaire, path=env.get("PATH", "")):
+        for dossier in dossiers:
+            candidat = dossier / binaire
+            if candidat.is_file() and os.access(candidat, os.X_OK):
+                resolu = str(candidat)
+                ajouts.append(str(dossier))
+                break
+    chemin_actuel = os.pathsep.join(ajouts + ([env["PATH"]] if env.get("PATH") else []))
+    if not shutil.which("node", path=chemin_actuel):
+        for dossier in dossiers:
+            candidat = dossier / "node"
+            if candidat.is_file() and os.access(candidat, os.X_OK):
+                if str(dossier) not in ajouts:
+                    ajouts.append(str(dossier))
+                break
+    if ajouts:
+        env = dict(env)
+        existant = env.get("PATH", "")
+        env["PATH"] = os.pathsep.join(ajouts + ([existant] if existant else []))
+    return resolu, env
+
+
+_DIAGNOSTICS_COPILOT = (
+    (re.compile(r"unknown option|unrecognized option|invalid option", re.I),
+     "option CLI non reconnue : vérifiez la version de Copilot CLI et SESSION_RETRO_MODEL / SESSION_RETRO_FUSION_TIER"),
+    (re.compile(r"not logged in|authenticate|unauthorized|login required|copilot login|missing.*token|expired.*token", re.I),
+     "authentification Copilot requise : vérifiez votre session GitHub Copilot dans WSL (copilot login)"),
+    (re.compile(r"rate limit|too many requests|\b429\b|quota exceeded", re.I),
+     "limite d'appels Copilot atteinte"),
+    (re.compile(r"unknown model|invalid model|unsupported model|model .* not (?:found|available)|fusion.*(?:unavailable|not enabled|unsupported)", re.I),
+     "modèle indisponible : vérifiez SESSION_RETRO_MODEL et SESSION_RETRO_FUSION_TIER"),
+)
+
+
+def _diagnostic_copilot(stderr_brut: bytes) -> str:
+    """Indice fermé dérivé de stderr, sans jamais recopier de texte brut."""
+    texte = stderr_brut.decode("utf-8", errors="replace")[:4000]
+    for motif, conseil in _DIAGNOSTICS_COPILOT:
+        if motif.search(texte):
+            return f" ({conseil})"
+    return ""
 
 
 def appeler_copilot(
@@ -152,6 +241,7 @@ def appeler_copilot(
     dossier_travail: Path,
     delai_s: int,
     identifiant: Optional[str] = None,
+    extra_path: str = "",
 ) -> Tuple[str, Optional[int], str]:
     """Lance `copilot -p` sans outil. Retourne (stdout, tokens mesurés, identifiant de la session d'analyse)."""
     if len(prompt.encode("utf-8")) > TAILLE_ARGUMENT_MAX:
@@ -161,18 +251,23 @@ def appeler_copilot(
     travail.mkdir(parents=True, exist_ok=True, mode=0o700)
     fichier_usage = dossier_travail / f"{identifiant}.usage.json"
     arguments = copilot_format.arguments_analyse(racine, modele, niveau_fusion, identifiant, travail, fichier_usage)
+    env = {**_environnement(extra_path), "COPILOT_HOME": str(racine)}
+    commande, env = _resoudre_binaire(binaire, env)
     try:
         resultat = subprocess.run(
-            [binaire, "-p", prompt, *arguments],
+            [commande, "-p", prompt, *arguments],
             stdin=subprocess.DEVNULL,
             capture_output=True,
             timeout=delai_s,
-            env={**_environnement(), "COPILOT_HOME": str(racine)},
+            env=env,
             check=False,
         )
         tokens = copilot_format.tokens_usage(fichier_usage)
         if resultat.returncode != 0:
-            raise ErreurAnalyse(f"copilot a terminé avec le code {resultat.returncode}", lance=True, tokens=tokens)
+            indice = _diagnostic_copilot(resultat.stderr)
+            raise ErreurAnalyse(
+                f"copilot a terminé avec le code {resultat.returncode}{indice}", lance=True, tokens=tokens
+            )
         try:
             return resultat.stdout.decode("utf-8"), tokens, identifiant
         except UnicodeDecodeError as exc:

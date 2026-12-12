@@ -8,7 +8,9 @@ CONFIG="${SESSION_RETRO_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/session-retro/
 
 lire_config() {  # lire_config CLE : valeur dans config.env, sans exécuter le fichier
   [ -f "$CONFIG" ] || return 0
-  sed -n "s/^[[:space:]]*$1[[:space:]]*=[[:space:]]*//p" "$CONFIG" | tail -n 1 | sed 's/^["'\'']//; s/["'\'']$//'
+  sed -n -E "s/^[[:space:]]*(export[[:space:]]+)?$1[[:space:]]*=[[:space:]]*//p" "$CONFIG" \
+    | tail -n 1 \
+    | sed -E 's/\r$//; s/[[:space:]]+$//; s/^"([^"]*)"$/\1/; s/^'\''([^'\'']*)'\''$/\1/'
 }
 
 ETAT="${SESSION_RETRO_STATE_DIR:-$(lire_config SESSION_RETRO_STATE_DIR)}"

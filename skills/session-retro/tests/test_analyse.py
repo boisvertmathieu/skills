@@ -149,6 +149,48 @@ class TestAttribution(unittest.TestCase):
                       "declenchement_inapproprie", "consigne_ignoree"):
             self.assertFalse(etaye(type_, b), type_)
 
+    def test_indices_erreurs_etendus_locaux(self):
+        messages = [
+            ("unknown option --bad", "option_invalide"),
+            ("ModuleNotFoundError: No module named 'yaml'", "dependance_manquante"),
+            ("SyntaxError: unexpected token", "erreur_syntaxe"),
+            ("HTTP 401 Unauthorized", "authentification_requise"),
+            ("Connection refused ECONNREFUSED", "erreur_reseau"),
+        ]
+        faits = [fait("skill", nom="s")] + [fait("outil", nom="bash", succes=False, texte=m) for m, _ in messages]
+        cible, = extraire(*faits).cibles
+        for _, indice in messages:
+            self.assertEqual(cible.signaux.get(indice), 1, indice)
+
+    def test_issue_preservee_apres_compression_chronologie(self):
+        ok = fait("outil", nom="bash", succes=True)
+        cible, = extraire(
+            fait("skill", nom="s"), *([ok] * 25), fait("message_assistant"),
+            fait("message_utilisateur"), fait("message_utilisateur"),
+        ).cibles
+        cible.compteurs["duree_s"] = 12
+        reduit = cible.digest(False, 4)
+        self.assertTrue(llm.constat_etaye({"type": "reussite_directe", "categorie": "bon_coup", "suggestions": []}, reduit))
+        self.assertTrue(llm.constat_etaye({"type": "gain_efficacite", "categorie": "bon_coup", "suggestions": []}, reduit))
+
+    def test_borner_prefere_reaction_avec_extrait(self):
+        chronologie = [
+            {"t": 1, "e": "skill_debut"},
+            {"t": 2, "e": "reaction_utilisateur", "extrait": "ce résultat est faux"},
+            {"t": 3, "e": "outil_ok"}, {"t": 4, "e": "outil_ok"}, {"t": 5, "e": "outil_ok"},
+            {"t": 6, "e": "reaction_utilisateur"},
+        ]
+        reduit = extract._borner(chronologie, 4)
+        self.assertTrue(any(e["e"] == "reaction_utilisateur" and e.get("extrait") for e in reduit))
+
+    def test_origine_connue_preservee_entre_occurrences(self):
+        a, b = extraire(
+            fait("skill", nom="a", origine="personnel"), fait("skill", nom="a", origine="inconnue"),
+            fait("skill", nom="b", origine="personnel"), fait("skill", nom="b", origine="projet"),
+        ).cibles
+        self.assertEqual(a.origine, "personnel")
+        self.assertEqual(b.origine, "inconnue")
+
 
 class TestLots(TestAvecEnvironnement):
     def setUp(self):

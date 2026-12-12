@@ -28,8 +28,10 @@ if [ -f "$CONFIG_DIR/installation" ]; then
   MODE="$(sed -n 's/^mode=//p' "$CONFIG_DIR/installation")"
   DESTINATION="$(sed -n 's/^destination=//p' "$CONFIG_DIR/installation")"
 fi
-if [ -f "$CONFIG_DIR/config.env" ]; then
-  ETAT_CONFIG="$(sed -n 's/^[[:space:]]*SESSION_RETRO_STATE_DIR[[:space:]]*=[[:space:]]*//p' "$CONFIG_DIR/config.env" | tail -n 1)"
+if [ -n "${SESSION_RETRO_STATE_DIR:-}" ]; then
+  ETAT_DIR="${SESSION_RETRO_STATE_DIR/#\~/$HOME}"
+elif [ -f "$CONFIG_DIR/config.env" ]; then
+  ETAT_CONFIG="$(sed -n -E 's/^[[:space:]]*(export[[:space:]]+)?SESSION_RETRO_STATE_DIR[[:space:]]*=[[:space:]]*//p' "$CONFIG_DIR/config.env" | tail -n 1 | sed -E 's/\r$//; s/[[:space:]]+$//; s/^"([^"]*)"$/\1/; s/^'\''([^'\'']*)'\''$/\1/')"
   [ -z "$ETAT_CONFIG" ] || ETAT_DIR="${ETAT_CONFIG/#\~/$HOME}"
 fi
 

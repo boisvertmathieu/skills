@@ -37,11 +37,40 @@ done
 case "$PLANIFICATEUR" in auto|systemd|windows|aucun) ;; *) erreur "--planificateur : auto, systemd, windows ou aucun" ;; esac
 [[ "$HEURE" =~ ^([01][0-9]|2[0-3]):[0-5][0-9]$ ]] || erreur "--heure attend HH:MM"
 
+trouver_binaire() {
+  local nom="$1" chemin dossier
+  if chemin="$(command -v "$nom" 2>/dev/null)"; then
+    printf '%s\n' "$chemin"
+    return 0
+  fi
+  for dossier in \
+    "$HOME/.local/bin" \
+    "$HOME/.npm-global/bin" \
+    "$HOME/bin" \
+    "$HOME/.volta/bin" \
+    "$HOME/.bun/bin" \
+    "$HOME/.local/share/fnm/aliases/default/bin"; do
+    if [ -x "$dossier/$nom" ] && [ ! -d "$dossier/$nom" ]; then
+      printf '%s\n' "$dossier/$nom"
+      return 0
+    fi
+  done
+  if [ -d "$HOME/.nvm/versions/node" ]; then
+    while IFS= read -r dossier; do
+      if [ -x "$dossier/$nom" ] && [ ! -d "$dossier/$nom" ]; then
+        printf '%s\n' "$dossier/$nom"
+        return 0
+      fi
+    done < <(find "$HOME/.nvm/versions/node" -maxdepth 2 -type d -name bin 2>/dev/null | sort -r)
+  fi
+  return 1
+}
+
 # --- Prérequis
 command -v python3 >/dev/null || erreur "python3 introuvable"
 python3 -c 'import sys; sys.exit(sys.version_info < (3, 8))' || erreur "python3 3.8 ou plus requis"
 command -v flock >/dev/null || erreur "flock introuvable (paquet util-linux)"
-COPILOT_BIN="$(command -v copilot || true)"
+COPILOT_BIN="$(trouver_binaire copilot || true)"
 [ -n "$COPILOT_BIN" ] || echo "avertissement : copilot introuvable dans le PATH ; renseignez SESSION_RETRO_COPILOT_BIN." >&2
 
 # --- 1. Copie du skill
@@ -90,7 +119,9 @@ with open(chemin, "w", encoding="utf-8") as fichier:
 PY
 }
 valeur_cle() {  # valeur_cle FICHIER CLE
-  sed -n "s/^[[:space:]]*$2[[:space:]]*=[[:space:]]*//p" "$1" | tail -n 1
+  sed -n -E "s/^[[:space:]]*(export[[:space:]]+)?$2[[:space:]]*=[[:space:]]*//p" "$1" \
+    | tail -n 1 \
+    | sed -E 's/\r$//; s/[[:space:]]+$//; s/^"([^"]*)"$/\1/; s/^'\''([^'\'']*)'\''$/\1/'
 }
 
 CONFIG="$CONFIG_DIR/config.env"
@@ -104,7 +135,7 @@ if [ -n "$COPILOT_BIN" ] && [ "$(valeur_cle "$CONFIG" SESSION_RETRO_COPILOT_BIN)
 fi
 EXTRA=""
 for outil in copilot node; do
-  if chemin="$(command -v "$outil" 2>/dev/null)"; then
+  if chemin="$(trouver_binaire "$outil" 2>/dev/null)"; then
     dossier="$(dirname "$chemin")"
     case ":$EXTRA:" in *":$dossier:"*) ;; *) EXTRA="${EXTRA:+$EXTRA:}$dossier" ;; esac
   fi
@@ -119,6 +150,7 @@ chmod 600 "$CONFIG_DIR/otlp-headers"
 if [ ! -f "$CONFIG_DIR/noms-autorises.txt" ]; then
   printf '%s\n' "# Noms d'agents et de skills autorisés en clair, un par ligne (voir le README)." > "$CONFIG_DIR/noms-autorises.txt"
 fi
+chmod 600 "$CONFIG_DIR/noms-autorises.txt"
 
 CLE="$CONFIG_DIR/hmac.key"
 if [ -n "$CLE_SOURCE" ]; then
@@ -142,9 +174,23 @@ source "$SOURCE/scripts/planification.sh"
 installer_systemd() {
   local unites="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user"
   mkdir -p "$unites"
-  sed -e "s#@RUN_SH@#$RUN_SH#g" -e "s#@DOSSIER_SKILL@#$DESTINATION#g" \
-    "$DESTINATION/systemd/session-retro.service" > "$unites/session-retro.service"
-  sed -e "s#@HEURE@#$HEURE#g" "$DESTINATION/systemd/session-retro.timer" > "$unites/session-retro.timer"
+  python3 - "$DESTINATION/systemd/session-retro.service" "$unites/session-retro.service" "$RUN_SH" "$DESTINATION" <<'PY'
+import sys
+src, dst, run_sh, dossier = sys.argv[1:]
+with open(src, encoding="utf-8") as fichier:
+    contenu = fichier.read()
+contenu = contenu.replace("@RUN_SH@", run_sh).replace("@DOSSIER_SKILL@", dossier)
+with open(dst, "w", encoding="utf-8") as fichier:
+    fichier.write(contenu)
+PY
+  python3 - "$DESTINATION/systemd/session-retro.timer" "$unites/session-retro.timer" "$HEURE" <<'PY'
+import sys
+src, dst, heure = sys.argv[1:]
+with open(src, encoding="utf-8") as fichier:
+    contenu = fichier.read().replace("@HEURE@", heure)
+with open(dst, "w", encoding="utf-8") as fichier:
+    fichier.write(contenu)
+PY
   systemctl --user daemon-reload
   systemctl --user enable --now session-retro.timer >/dev/null
   echo "timer systemd utilisateur session-retro.timer (quotidien, $HEURE)" > "$CONFIG_DIR/planificateur"
@@ -153,7 +199,7 @@ installer_systemd() {
 installer_windows() {
   powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass \
     -File "$(wslpath -w "$DESTINATION/windows/register-task.ps1")" \
-    -Distro "${WSL_DISTRO_NAME:?WSL_DISTRO_NAME absent}" -Script "$RUN_SH" -Heure "$HEURE"
+    -Distro "${WSL_DISTRO_NAME:?WSL_DISTRO_NAME absent}" -Utilisateur "$(id -un)" -Script "$RUN_SH" -Heure "$HEURE"
   echo "tâche Windows session-retro via wsl.exe (quotidienne, $HEURE)" > "$CONFIG_DIR/planificateur"
   info "tâche planifiée Windows enregistrée (quotidienne à $HEURE, rattrapage au démarrage)"
 }

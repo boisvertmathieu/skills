@@ -92,7 +92,7 @@ Installation sur un poste (timer systemd utilisateur, ou Planificateur de tâche
 bash skills/session-retro/scripts/install.sh
 ```
 
-Puis, par exemple : « Montre-moi l'état de session-retro » ou « Simule la rétro de mes sessions Copilot sans export OTLP ». La simulation appelle le service de modèles de Copilot, sans extrait par défaut. Pour examiner le résumé sans réseau, utilisez `--digest <id>`. Les données transmises, la configuration OTLP et le texte de transparence sont décrits dans [`skills/session-retro/README.md`](skills/session-retro/README.md).
+Puis, par exemple : « Montre-moi l'état de session-retro », « Sors les constats de mes sessions Copilot de la dernière journée » (`--rapport --heures 24`) ou « Simule la rétro de mes sessions Copilot sans export OTLP » (`--dry-run`). Par défaut, le skill utilise la session Copilot CLI dans WSL avec **Copilot Fusion High**, sans extrait. Pour examiner le résumé sans réseau, utilisez `--lister` ou `--digest <id>`. Les données transmises, la configuration OTLP et le texte de transparence sont décrits dans [`skills/session-retro/README.md`](skills/session-retro/README.md).
 
 Prérequis : Copilot CLI, `python3` 3.8 ou plus (bibliothèque standard uniquement), `bash` et `flock`.
 

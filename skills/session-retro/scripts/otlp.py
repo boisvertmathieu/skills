@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import gzip
 import json
+import math
 import os
 import re
 import ssl
@@ -105,7 +106,7 @@ def _valeur(attribut: Dict[str, Any]) -> Any:
         return valeur
     if genre == "intValue" and isinstance(valeur, str) and re.fullmatch(r"[0-9]{1,12}", valeur):
         return int(valeur)
-    if genre == "doubleValue" and isinstance(valeur, float):
+    if genre == "doubleValue" and isinstance(valeur, float) and math.isfinite(valeur):
         return valeur
     if genre == "boolValue" and isinstance(valeur, bool):
         return valeur
@@ -221,7 +222,10 @@ def envoyer(
     try:
         hote_otlp(url)
         local = url.lower().startswith("http://")
-        contexte = None if local else ssl.create_default_context(cafile=fichier_ca or None)
+        ca = os.path.expanduser(fichier_ca) if fichier_ca else None
+        contexte = None if local else ssl.create_default_context(cafile=ca)
+        if contexte is not None and hasattr(ssl, "TLSVersion"):
+            contexte.minimum_version = ssl.TLSVersion.TLSv1_2
     except (ValueError, OSError):
         return ResultatEnvoi(False, True, "destination ou autorité de certification OTLP invalide")
     # Une requête HTTP locale ne doit pas transiter par un proxy du poste.
@@ -317,6 +321,8 @@ class File:
 
     def purger_expires(self, max_jours: int) -> int:
         """Ne jamais transmettre un lot au-delà de sa durée de conservation."""
+        if max_jours < 1:
+            raise ValueError("max_jours doit être strictement positif")
         limite = datetime.now(timezone.utc) - timedelta(days=max_jours)
         supprimes = 0
         for chemin in self.fichiers():
@@ -327,6 +333,8 @@ class File:
 
     def limiter(self, max_fichiers: int) -> int:
         """Limiter uniquement ce qui reste en attente après la tentative d'export."""
+        if max_fichiers < 1:
+            raise ValueError("max_fichiers doit être strictement positif")
         surplus = self.fichiers()[:-max_fichiers]
         for chemin in surplus:
             chemin.unlink()

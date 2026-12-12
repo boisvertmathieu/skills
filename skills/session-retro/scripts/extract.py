@@ -22,9 +22,14 @@ CARACTERES_PAR_TOKEN = 3.5
 # Indices fermés, déduits localement des erreurs. Jamais d'argument ou de message brut.
 _INDICES_ERREUR = (
     ("commande_introuvable", re.compile(r"command not found|commande introuvable|is not recognized as .*command", re.I)),
-    ("acces_refuse", re.compile(r"permission denied|access denied|accès refusé|\bEACCES\b", re.I)),
+    ("acces_refuse", re.compile(r"permission denied|access denied|accès refusé|\bEACCES\b|\bEPERM\b", re.I)),
     ("fichier_absent", re.compile(r"no such file or directory|aucun fichier ou dossier|\bENOENT\b", re.I)),
     ("delai_depasse", re.compile(r"timed? out|timeout|délai dépassé|\bETIMEDOUT\b", re.I)),
+    ("option_invalide", re.compile(r"unknown option|unrecognized (?:option|arguments?)|invalid (?:option|argument|flag)|option inconnue", re.I)),
+    ("dependance_manquante", re.compile(r"no module named|cannot find module|module not found|import ?error|package .+ not found", re.I)),
+    ("erreur_syntaxe", re.compile(r"syntax ?error|parse error|jsondecodeerror|invalid json|unexpected token|erreur de syntaxe", re.I)),
+    ("authentification_requise", re.compile(r"unauthorized|authentication failed|not logged in|invalid token|expired token|\b(?:401|403)\b", re.I)),
+    ("erreur_reseau", re.compile(r"connection refused|\bECONNREFUSED\b|\bECONNRESET\b|could not resolve|name or service not known|\bENOTFOUND\b|certificate verify failed|network is unreachable", re.I)),
 )
 
 # Défense en profondeur pour les extraits facultatifs ; ce n'est pas une anonymisation.
@@ -32,17 +37,23 @@ _REMPLACEMENTS: List[Tuple["re.Pattern[str]", str]] = [
     (re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----.*?(?:-----END [A-Z ]*PRIVATE KEY-----|\Z)", re.S), "[cle_privee]"),
     (re.compile(r"\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})"), "[secret]"),
     (re.compile(r"\bsk-[A-Za-z0-9_-]{16,}"), "[secret]"),
-    (re.compile(r"\bAKIA[0-9A-Z]{16}\b"), "[secret]"),
+    (re.compile(r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b"), "[secret]"),
     (re.compile(r"\bxox[abposr]-[A-Za-z0-9-]{10,}"), "[secret]"),
     (re.compile(r"\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}"), "[jeton]"),
-    (re.compile(r"(?i)\bbearer\s+[A-Za-z0-9._~+/=-]{8,}"), "Bearer [secret]"),
+    (re.compile(r"(?i)\b(bearer|basic)\s+[A-Za-z0-9._~+/=-]{8,}"), r"\1 [secret]"),
     (
-        re.compile(r'''(?i)\b(password|passwd|pwd|secret|token|api[_-]?key|authorization|mot[_ ]de[_ ]passe)(["']?\s*[:=]\s*)(?:"[^"]*"|'[^']*'|\S+)'''),
+        re.compile(
+            r'''(?i)\b(password|passwd|pwd|secret|token|(?:api|access|account|private)[_-]?key|'''
+            r'''client[_-]?secret|x-api-key|authorization|mot[_ ]de[_ ]passe)'''
+            r'''(["']?\s*[:=]\s*)(?:"[^"]*"|'[^']*'|\S+)'''
+        ),
         r"\1\2[secret]",
     ),
     (re.compile(r"\b([A-Za-z][A-Za-z0-9+.-]*://)[^/\s:@]+:[^/\s@]+@"), r"\1[identifiants]@"),
     (re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}"), "[courriel]"),
     (re.compile(r"\b[A-Za-z0-9+/_=-]{40,}\b"), "[valeur_longue]"),
+    (re.compile(r"(?i)/mnt/[a-z]/Users/[^/\s]+"), "~"),
+    (re.compile(r"(?i)(?:\\|/){2}wsl(?:\.localhost|\$)\\[^\\\s]+\\home\\[^\\\s]+"), "~"),
     (re.compile(r"(?:/home|/Users)/[^/\s]+"), "~"),
     (re.compile(r"(?i)\b[A-Z]:\\Users\\[^\\\s]+"), "~"),
 ]
@@ -135,7 +146,9 @@ def _occurrences(session: SessionLue) -> Tuple[List[_Occurrence], int]:
         cible = groupes[cle]
         if cible.declenchement != declenchement:
             cible.declenchement = "inconnu"
-        if cible.origine != origine:
+        if cible.origine == "inconnue" and origine != "inconnue":
+            cible.origine = origine
+        elif origine != "inconnue" and cible.origine != origine:
             cible.origine = "inconnue"
         occ = _Occurrence(cible, fait, session.faits[-1])
         occurrences.append(occ)
@@ -171,20 +184,32 @@ def _occurrences(session: SessionLue) -> Tuple[List[_Occurrence], int]:
             origine = session.agents_connus.get(fait.get("nom"), "inconnue")
             occ = ouvrir(fait, "agent", origine, "agent")
             appel = fait.get("appel")
+            instance = fait.get("instance")
             if appel:
                 agents[appel] = occ
                 # Réserver aussi l'identifiant direct, même si son premier fait arrive en retard.
                 instances[appel] = appel
-                libres.add(appel)
+                if instance and instance != appel:
+                    instances[instance] = appel
+                else:
+                    libres.add(appel)
             continue
         if fait.genre == "agent_fin":
             appel = fait.get("appel")
+            instance = fait.get("instance")
+            cle_agent = None
             if appel and appel in agents:
-                fermer_skill(appel, fait)
-                occ = agents.pop(appel)
+                cle_agent = appel
+            elif appel and instances.get(appel) in agents:
+                cle_agent = instances[appel]
+            elif instance and instances.get(instance) in agents:
+                cle_agent = instances[instance]
+            if cle_agent is not None:
+                fermer_skill(cle_agent, fait)
+                occ = agents.pop(cle_agent)
                 occ.fin = occ.bilan_agent = fait
                 termines.append(occ)
-                libres.discard(appel)
+                libres.discard(cle_agent)
             continue
         if _humain(fait):
             # Une réaction collective ne prouve rien sur un sous-agent en particulier.
@@ -244,12 +269,19 @@ def _mesurer(occ: _Occurrence, debut: Optional[datetime], outils: Dict[str, str]
                 entree["extrait"] = nettoyer(fait.get("texte"))
         cible.chronologie.append(entree)
 
+    def est_reponse_texte(fait: Fait) -> bool:
+        if fait.genre != "message_assistant" or fait.get("a_texte") is False:
+            return False
+        if extraits and "texte" in fait.champs and not (fait.get("texte") or "").strip():
+            return False
+        return True
+
     compteurs["invocations"] += 1
     noter(occ.debut, f"{cible.type}_debut")
     appels = tokens = serie = 0
     dernier_echec = None
     fin_dernier_echec = 0
-    reponse = next((f for f in reversed(occ.faits) if f.genre == "message_assistant"), None)
+    reponse = next((f for f in reversed(occ.faits) if est_reponse_texte(f)), None)
     # Établir le lien avant de regrouper les invocations ou de tronquer la chronologie.
     reponse_recue = False
     for fait in occ.faits:
@@ -291,10 +323,11 @@ def _mesurer(occ: _Occurrence, debut: Optional[datetime], outils: Dict[str, str]
         elif fait.genre == "usage":
             tokens += fait.get("tokens") or 0
         elif fait.genre == "message_assistant":
-            if not extraits or (fait.get("texte") or "").strip():
+            if est_reponse_texte(fait):
                 reponse_recue = True
-            if fait is reponse:
-                noter(fait, "reponse_finale", True)
+                if fait is reponse:
+                    signal("reponses_finales")
+                    noter(fait, "reponse_finale", True)
         elif _humain(fait):
             compteurs["messages_utilisateur"] += 1
             noter(fait, "reaction_utilisateur" if reponse_recue else "message_utilisateur", True)
@@ -336,10 +369,18 @@ def _borner(chronologie: List[Dict[str, Any]], maximum: int) -> List[Dict[str, A
         return chronologie
     evenements = [e for e in chronologie if e["e"] != "omis"]
     total = len(evenements) + sum(e["n"] for e in chronologie if e["e"] == "omis")
-    derniers = {e["e"]: i for i, e in enumerate(evenements)}
+    derniers: Dict[str, int] = {}
+    for i, e in enumerate(evenements):
+        genre = e["e"]
+        if genre in ("reaction_utilisateur", "message_utilisateur") and genre in derniers:
+            # Préférer l'événement portant un extrait s'il existe.
+            if e.get("extrait") or not evenements[derniers[genre]].get("extrait"):
+                derniers[genre] = i
+        else:
+            derniers[genre] = i
     priorites = ("agent_echec", "permission_refusee", "outil_echec", "erreur", "agent_annule", "interruption",
                  "reaction_utilisateur", "message_utilisateur", "agent_fin", "reponse_finale", "outil_ok")
-    indices = [derniers[e] for e in priorites if e in derniers] + [0]
+    indices = list(dict.fromkeys([derniers[e] for e in priorites if e in derniers] + [0]))
     gardes = set(indices[:maximum - 1])
     for i in reversed(range(len(evenements))):
         if len(gardes) == maximum - 1:

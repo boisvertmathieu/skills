@@ -38,13 +38,13 @@ Fichiers non lus : `workspace.yaml`, `plan.md`, `session.db`, `checkpoints/`, `f
 | `session.start` | `startTime`, `selectedModel`, `context.cwd` | `debut` |
 | `session.shutdown` | `shutdownType` (`routine` / `error`) | `fin` |
 | `user.message` | `content` si extraits activés, `isAutopilotContinuation` | `message_utilisateur` |
-| `assistant.message` | `content` si extraits activés | `message_assistant` |
+| `assistant.message` | `content` (et `toolRequests` pour filtrer les tours sans texte) ; texte conservé uniquement si extraits activés | `message_assistant` |
 | `skill.invoked` | `name`, `source`, `trigger`, `pluginName` ; le script ne suit pas `path` et n'extrait pas `content` | `skill` |
-| `subagent.started` | `agentName`, `toolCallId` | `agent_debut` |
-| `subagent.completed` / `subagent.failed` | `agentName`, `toolCallId`, `durationMs`, `totalTokens`, `totalToolCalls`, `cancelled`, `error` | `agent_fin` |
-| `subagent.selected` / `subagent.deselected` | `agentName` | `agent_selection` / `agent_deselection` |
-| `tool.execution_start` | `toolCallId`, `toolName`, `agentId` de l'enveloppe | `outil` à l'instant du lancement ; résultat indéterminé jusqu'à la fin |
-| `tool.execution_complete` | `toolCallId`, `success` (indéterminé si absent ou non booléen), `error.message`, `agentId` | complète l'appel en place, y compris l'agent si absent ; crée un `outil` si le lancement manque |
+| `subagent.started` | `agentName` (ou `agentType`), `toolCallId` (ou `agentId`), `agentId` d'instance | `agent_debut` |
+| `subagent.completed` / `subagent.failed` | `agentName` (ou `agentType`), `toolCallId` (ou `agentId`), `durationMs`, `totalTokens`, `totalToolCalls`, `cancelled`, `error` (chaîne ou objet `{message, code}`) | `agent_fin` |
+| `subagent.selected` / `subagent.deselected` | `agentName` (ou `agentType`) | `agent_selection` / `agent_deselection` |
+| `tool.execution_start` | `toolCallId`, `toolName`, `agentId` de l'enveloppe ou `parentToolCallId` | `outil` à l'instant du lancement ; résultat indéterminé jusqu'à la fin |
+| `tool.execution_complete` | `toolCallId`, `toolName`, `success` (indéterminé si absent ou non booléen), `error` (`message`/`code` ou chaîne), `agentId` ou `parentToolCallId` | complète l'appel en place, y compris l'agent si absent ; crée un `outil` si le lancement manque |
 | `permission.completed` | `result.kind` (`approved*` / `denied*`) | `permission` |
 | `abort` | `reason` | `interruption` ; seule la valeur `user_initiated` produit le signal `interruptions_utilisateur` (à confirmer) |
 | `session.error` | `message` | `erreur` |
@@ -66,7 +66,7 @@ Correspondances d'énumérations :
 
 ## Options de l'appel d'analyse
 
-`copilot -p <prompt> --silent --no-color --stream off --session-id <uuid> -C <dossier vide> --no-custom-instructions --no-ask-user --disable-builtin-mcps --disallow-temp-dir --sync-session=off --usage-output-file <fichier> --model fusion --fusion-tier standard --disable-mcp-server <nom>… --excluded-tools=<outil>… --deny-tool=shell --deny-tool=write --deny-tool=read --deny-tool=url --deny-tool=memory`
+`copilot -p <prompt> --silent --no-color --stream off --session-id <uuid> -C <dossier vide> --no-custom-instructions --no-ask-user --disable-builtin-mcps --disallow-temp-dir --sync-session=off --usage-output-file <fichier> --model fusion --fusion-tier high --disable-mcp-server <nom>… --excluded-tools=<outil>… --deny-tool=shell --deny-tool=write --deny-tool=read --deny-tool=url --deny-tool=memory`
 
 À confirmer : `--fusion-tier` (présente dans le code, absente de l'aide), la forme répétée `--excluded-tools=<outil>`, l'absence d'outil effective en mode `-p`, et la lecture du prompt passé en argument (limite de 128 Kio par argument sous Linux ; le script refuse au-delà de 120 000 octets).
 

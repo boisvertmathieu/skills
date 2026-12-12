@@ -46,9 +46,11 @@ SKILLS_INTEGRES = ("customize-cloud-agent", "discover-resources", "github-pr-med
 # Outils intégrés connus (À VALIDER) : masqués au modèle pendant l'analyse.
 OUTILS_INTEGRES = (
     "bash", "powershell", "read_bash", "write_bash", "stop_bash", "list_bash",
+    "read_powershell", "write_powershell", "stop_powershell", "list_powershell",
     "view", "glob", "grep", "edit", "create", "apply_patch",
-    "web_fetch", "web_search", "task", "skill", "sql", "store_memory",
-    "ask_user", "update_todo", "fetch_copilot_cli_documentation",
+    "web_fetch", "web_search", "task", "list_agents", "read_agent", "write_agent",
+    "skill", "sql", "store_memory", "ask_user", "update_todo",
+    "fetch_copilot_cli_documentation",
 )
 # Règles --deny-tool couvrant chaque famille de permission (copilot help permissions).
 FAMILLES_PERMISSION = ("shell", "write", "read", "url", "memory")
@@ -119,7 +121,7 @@ def _dates_index(racine: Path) -> Dict[str, Tuple[Optional[datetime], Optional[d
     chemin = racine / "session-store.db"
     if not chemin.is_file():
         return {}
-    uri = "file:" + urllib.parse.quote(str(chemin)) + "?mode=ro"
+    uri = "file:" + urllib.parse.quote(chemin.as_posix()) + "?mode=ro"
     try:
         connexion = sqlite3.connect(uri, uri=True, timeout=2)
     except sqlite3.Error:
@@ -171,6 +173,21 @@ def _texte(valeur: Any) -> str:
     return valeur[:LONGUEUR_TEXTE_MAX] if isinstance(valeur, str) else ""
 
 
+def _id_non_vide(valeur: Any) -> Optional[str]:
+    if isinstance(valeur, str):
+        propre = valeur.strip()
+        return propre[:256] if propre else None
+    return None
+
+
+def _texte_erreur(valeur: Any) -> str:
+    if isinstance(valeur, str):
+        return _texte(valeur)
+    if isinstance(valeur, dict):
+        return _texte(valeur.get("message")) or _texte(valeur.get("code"))
+    return ""
+
+
 def _entier(valeur: Any) -> Optional[int]:
     if type(valeur) is int or (isinstance(valeur, float) and math.isfinite(valeur)):
         return max(0, int(valeur))
@@ -190,7 +207,7 @@ def resoudre_agent(racine: Path, repertoire: Optional[str], nom: str) -> str:
     """Origine probable : seule la présence du fichier est vérifiée, jamais son contenu."""
     if ":" in nom:
         return "plugin"
-    if not re.fullmatch(r"[\w.-]{1,128}", nom):
+    if nom in (".", "..") or not re.fullmatch(r"[\w.-]{1,128}", nom):
         return "inconnue"
     candidats: List[Tuple[str, Path]] = []
     for base in ("agents",):
@@ -214,6 +231,7 @@ def lire_session(session: SessionDisque, racine: Path, extraits: bool = False) -
     faits: List[Fait] = []
     illisibles = 0
     debut: Optional[datetime] = None
+    premier_horodatage: Optional[datetime] = None
     derniere: Optional[datetime] = None
     repertoire: Optional[str] = None
     outils_en_cours: Dict[str, Fait] = {}
@@ -234,8 +252,10 @@ def lire_session(session: SessionDisque, racine: Path, extraits: bool = False) -
         terminee = type_ == "session.shutdown"
         donnees = evenement.get("data") if isinstance(evenement.get("data"), dict) else {}
         horodatage = lire_date(evenement.get("timestamp"))
-        agent = evenement.get("agentId") if isinstance(evenement.get("agentId"), str) else None
+        agent = _id_non_vide(evenement.get("agentId")) or _id_non_vide(donnees.get("parentToolCallId"))
         if horodatage:
+            if premier_horodatage is None or horodatage < premier_horodatage:
+                premier_horodatage = horodatage
             derniere = horodatage if derniere is None or horodatage > derniere else derniere
 
         def ajouter(genre: str, **champs: Any) -> Fait:
@@ -259,7 +279,9 @@ def lire_session(session: SessionDisque, racine: Path, extraits: bool = False) -
                 automatique=bool(donnees.get("isAutopilotContinuation")),
             )
         elif type_ == "assistant.message":
-            ajouter("message_assistant", texte=_texte(donnees.get("content")) if extraits else "")
+            contenu = _texte(donnees.get("content"))
+            a_texte = bool(contenu.strip()) if "content" in donnees else not bool(donnees.get("toolRequests"))
+            ajouter("message_assistant", texte=contenu if extraits else "", a_texte=a_texte)
         elif type_ == "skill.invoked":
             nom = _texte(donnees.get("name")).strip()
             if nom:
@@ -270,21 +292,29 @@ def lire_session(session: SessionDisque, racine: Path, extraits: bool = False) -
                     declenchement=_DECLENCHEMENT.get(str(donnees.get("trigger")), "inconnu"),
                 )
         elif type_ == "subagent.started":
-            ajouter("agent_debut", nom=_texte(donnees.get("agentName")), appel=_texte(donnees.get("toolCallId")))
+            instance = _texte(donnees.get("agentId"))
+            ajouter(
+                "agent_debut",
+                nom=_texte(donnees.get("agentName")) or _texte(donnees.get("agentType")),
+                appel=_texte(donnees.get("toolCallId")) or instance,
+                instance=instance,
+            )
         elif type_ in ("subagent.completed", "subagent.failed"):
+            instance = _texte(donnees.get("agentId"))
             ajouter(
                 "agent_fin",
-                nom=_texte(donnees.get("agentName")),
-                appel=_texte(donnees.get("toolCallId")),
+                nom=_texte(donnees.get("agentName")) or _texte(donnees.get("agentType")),
+                appel=_texte(donnees.get("toolCallId")) or instance,
+                instance=instance,
                 succes=type_ == "subagent.completed",
                 annule=bool(donnees.get("cancelled")),
                 duree_ms=_entier(donnees.get("durationMs")),
                 tokens=_entier(donnees.get("totalTokens")),
                 appels_outils=_entier(donnees.get("totalToolCalls")),
-                texte=_texte(donnees.get("error")),
+                texte=_texte_erreur(donnees.get("error")),
             )
         elif type_ == "subagent.selected":
-            ajouter("agent_selection", nom=_texte(donnees.get("agentName")))
+            ajouter("agent_selection", nom=_texte(donnees.get("agentName")) or _texte(donnees.get("agentType")))
         elif type_ == "subagent.deselected":
             ajouter("agent_deselection")
         elif type_ == "tool.execution_start":
@@ -295,16 +325,15 @@ def lire_session(session: SessionDisque, racine: Path, extraits: bool = False) -
                     "outil", nom=_texte(donnees.get("toolName")), appel=appel, rang_debut=rang, succes=None, texte="",
                 )
         elif type_ == "tool.execution_complete":
-            erreur = donnees.get("error") if isinstance(donnees.get("error"), dict) else {}
             appel = _texte(donnees.get("toolCallId"))
             outil = outils_en_cours.pop(appel, None)
             if outil is None:
-                outil = ajouter("outil", nom="", appel=appel)
+                outil = ajouter("outil", nom=_texte(donnees.get("toolName")), appel=appel)
             outil.agent = outil.agent or agent
             outil.champs.update(
                 rang_fin=rang,
                 succes=donnees.get("success") if isinstance(donnees.get("success"), bool) else None,
-                texte=_texte(erreur.get("message")),
+                texte=_texte_erreur(donnees.get("error")),
             )
         elif type_ == "permission.completed":
             resultat = donnees.get("result") if isinstance(donnees.get("result"), dict) else {}
@@ -316,7 +345,7 @@ def lire_session(session: SessionDisque, racine: Path, extraits: bool = False) -
         elif type_ == "abort":
             ajouter("interruption", utilisateur=donnees.get("reason") == "user_initiated")
         elif type_ == "session.error":
-            ajouter("erreur", texte=_texte(donnees.get("message")))
+            ajouter("erreur", texte=_texte(donnees.get("message")) or _texte_erreur(donnees.get("error")))
         elif type_ == "assistant.usage":
             total = (_entier(donnees.get("inputTokens")) or 0) + (_entier(donnees.get("outputTokens")) or 0)
             ajouter("usage", tokens=total)
@@ -328,7 +357,7 @@ def lire_session(session: SessionDisque, racine: Path, extraits: bool = False) -
         derniere = session.derniere_modification
     lue = SessionLue(
         identifiant=session.identifiant,
-        debut=debut or session.creation,
+        debut=debut or session.creation or premier_horodatage,
         derniere_activite=derniere or session.derniere_modification,
         terminee=terminee,
         repertoire_travail=repertoire,

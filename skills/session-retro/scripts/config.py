@@ -29,8 +29,16 @@ def _xdg(variable: str, defaut: str) -> Path:
     return Path(valeur) if valeur else Path.home() / defaut
 
 
-DOSSIER_CONFIG = _xdg("XDG_CONFIG_HOME", ".config") / "session-retro"
-DOSSIER_ETAT = _xdg("XDG_STATE_HOME", ".local/state") / "session-retro"
+def dossier_config() -> Path:
+    return _xdg("XDG_CONFIG_HOME", ".config") / "session-retro"
+
+
+def dossier_etat_defaut() -> Path:
+    return _xdg("XDG_STATE_HOME", ".local/state") / "session-retro"
+
+
+DOSSIER_CONFIG = dossier_config()
+DOSSIER_ETAT = dossier_etat_defaut()
 
 DEFAUTS: Dict[str, str] = {
     # Export OTLP/HTTP (encodage JSON). Valeurs fictives à remplacer.
@@ -45,11 +53,13 @@ DEFAUTS: Dict[str, str] = {
     "SESSION_RETRO_HMAC_KEY_FILE": str(DOSSIER_CONFIG / "hmac.key"),
     "SESSION_RETRO_DEV_ID_SOURCE": "git-email",
     "SESSION_RETRO_NOMS_AUTORISES_FILE": str(DOSSIER_CONFIG / "noms-autorises.txt"),
-    # Copilot CLI.
+    # Copilot CLI (harness WSL par défaut, modèle Copilot Fusion High).
     "SESSION_RETRO_COPILOT_BIN": "copilot",
     "SESSION_RETRO_COPILOT_HOME": "",
+    "SESSION_RETRO_EXTRA_PATH": "",
+    "SESSION_RETRO_WSL_DISTRO": "",
     "SESSION_RETRO_MODEL": "fusion",
-    "SESSION_RETRO_FUSION_TIER": "standard",
+    "SESSION_RETRO_FUSION_TIER": "high",
     "SESSION_RETRO_LLM_TIMEOUT_S": "600",
     # Plafonds.
     "SESSION_RETRO_MAX_SESSIONS": "20",
@@ -65,6 +75,20 @@ DEFAUTS: Dict[str, str] = {
     "SESSION_RETRO_QUEUE_MAX_DAYS": "30",
     "SESSION_RETRO_STATE_DIR": str(DOSSIER_ETAT),
 }
+
+
+def defauts_actuels() -> Dict[str, str]:
+    """Valeurs par défaut évaluées avec XDG_CONFIG_HOME / XDG_STATE_HOME courants."""
+    cfg_dir = dossier_config()
+    etat_dir = dossier_etat_defaut()
+    valeurs = dict(DEFAUTS)
+    valeurs.update({
+        "SESSION_RETRO_OTLP_HEADERS_FILE": str(cfg_dir / "otlp-headers"),
+        "SESSION_RETRO_HMAC_KEY_FILE": str(cfg_dir / "hmac.key"),
+        "SESSION_RETRO_NOMS_AUTORISES_FILE": str(cfg_dir / "noms-autorises.txt"),
+        "SESSION_RETRO_STATE_DIR": str(etat_dir),
+    })
+    return valeurs
 
 
 def lire_fichier_env(chemin: Path) -> Dict[str, str]:
@@ -109,7 +133,8 @@ def hote_otlp(url: str) -> str:
         hote, port = adresse.hostname, adresse.port
     except ValueError:
         raise ValueError("URL OTLP invalide") from None
-    if not hote or adresse.username is not None or "%" in adresse.netloc or port == 0:
+    if (not hote or adresse.username is not None or adresse.password is not None
+            or "@" in adresse.netloc or "%" in adresse.netloc or port == 0):
         raise ValueError("URL OTLP invalide")
     local = re.fullmatch(r"(?:127\.0\.0\.1|\[::1\])(?::[0-9]+)?", adresse.netloc)
     if adresse.scheme != "https" and not (adresse.scheme == "http" and local):
@@ -121,6 +146,7 @@ def hote_otlp(url: str) -> str:
 class Config:
     valeurs: Dict[str, str]
     avertissements: List[str] = field(default_factory=list)
+    dossier_configuration: Optional[Path] = None
 
     def texte(self, cle: str) -> str:
         return self.valeurs.get(cle, DEFAUTS.get(cle, ""))
@@ -182,18 +208,23 @@ class Config:
 
 
 def charger(fichier: Optional[Path] = None) -> Config:
-    fichier = fichier or Path(os.environ.get("SESSION_RETRO_CONFIG", DOSSIER_CONFIG / "config.env"))
-    valeurs = dict(DEFAUTS)
-    valeurs.update(lire_fichier_env(Path(fichier)))
+    cfg_dir = dossier_config()
+    chemin_fichier = Path(fichier) if fichier is not None else Path(os.environ.get("SESSION_RETRO_CONFIG", cfg_dir / "config.env"))
+    valeurs = defauts_actuels()
+    valeurs.update(lire_fichier_env(chemin_fichier))
     for cle in DEFAUTS:
         if cle in os.environ:
             valeurs[cle] = os.environ[cle]
-    config = Config(valeurs)
+    config = Config(valeurs, dossier_configuration=chemin_fichier.parent)
     if config.extraits:
         config.avertissements.append("extraits activés : le résumé destiné à Copilot peut contenir du texte de session.")
     elif config.texte("SESSION_RETRO_EXCERPTS").strip() != "0":
         config.avertissements.append(
             "SESSION_RETRO_EXCERPTS ignoré : extraits désactivés. Utilisez 0 ou, avec accord explicite, copilot."
+        )
+    if config.texte("SESSION_RETRO_OTLP_COMPRESSION").strip().lower() not in ("none", "gzip"):
+        config.avertissements.append(
+            "SESSION_RETRO_OTLP_COMPRESSION inconnu : envoi sans compression (valeurs reconnues : none, gzip)."
         )
     if "example.invalid" in config.texte("SESSION_RETRO_OTLP_ENDPOINT"):
         config.avertissements.append(

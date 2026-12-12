@@ -23,6 +23,10 @@ VERSION_ETAT = 1
 STATUTS_FINAUX = {"analysee", "sans_cible", "abandonnee"}
 
 
+class ErreurEtat(Exception):
+    pass
+
+
 def maintenant() -> datetime:
     return datetime.now(timezone.utc).replace(microsecond=0)
 
@@ -40,8 +44,13 @@ class Etat:
             "reprendre_apres": None,
         }
         if self.chemin.is_file():
-            contenu = json.loads(self.chemin.read_text(encoding="utf-8"))
-            if isinstance(contenu, dict) and contenu.get("version") == VERSION_ETAT:
+            try:
+                contenu = json.loads(self.chemin.read_text(encoding="utf-8"))
+            except (OSError, ValueError) as exc:
+                raise ErreurEtat(f"fichier d'état illisible : {self.chemin}") from exc
+            if not isinstance(contenu, dict):
+                raise ErreurEtat(f"fichier d'état corrompu : {self.chemin}")
+            if contenu.get("version") == VERSION_ETAT:
                 for cle in self.donnees:
                     if cle in contenu:
                         self.donnees[cle] = contenu[cle]

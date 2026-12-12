@@ -80,6 +80,22 @@ class TestFormat(unittest.TestCase):
         charge = otlp.charge_logs([], "nom avec espaces", "1.0.0")
         self.assertTrue(otlp.verifier_charge(charge, schema))
 
+    def test_double_non_fini_et_limites_file_invalides(self):
+        import tempfile
+        from pathlib import Path
+
+        charge = otlp.charge_logs([finding()], "session-retro", "1.1.0")
+        for attribut in charge["resourceLogs"][0]["scopeLogs"][0]["logRecords"][0]["attributes"]:
+            if attribut["key"] == "session_retro.confiance":
+                attribut["value"]["doubleValue"] = float("nan")
+        self.assertTrue(otlp.verifier_charge(charge, charger_schema()))
+        with tempfile.TemporaryDirectory() as temp:
+            file = otlp.File(Path(temp) / "file")
+            with self.assertRaises(ValueError):
+                file.limiter(0)
+            with self.assertRaises(ValueError):
+                file.purger_expires(0)
+
 
 class TestEnvoi(unittest.TestCase):
     def setUp(self):
@@ -103,7 +119,8 @@ class TestEnvoi(unittest.TestCase):
     def test_destinations_refusees_avant_toute_requete(self):
         with mock.patch("urllib.request.build_opener") as client:
             for url in ("http://collecteur.test", "http://127.0.0.1.exemple", "http://[::1]autre",
-                        "https://alice:passe@collecteur.test", "https://collecteur.test/?cle=passe",
+                        "https://alice:passe@collecteur.test", "https://:passe@collecteur.test",
+                        "https://collecteur.test/?cle=passe",
                         "https://collecteur.test/#secret", "https://hote:99999", "file:///tmp/logs"):
                 resultat = otlp.envoyer(url, b"{}", {})
                 self.assertFalse(resultat.succes, url)
@@ -190,6 +207,23 @@ class TestEnvoi(unittest.TestCase):
         requete = self.collecteur.requetes[0]
         self.assertEqual(requete["entetes"]["Content-Encoding"], "gzip")
         self.assertEqual(json.loads(gzip.decompress(requete["corps"])), {"resourceLogs": []})
+
+    def test_ca_expanduser_et_compression_inconnue_signalee(self):
+        import ssl
+
+        with mock.patch("ssl.create_default_context") as ctx_mock, mock.patch("urllib.request.build_opener") as op:
+            ctx = mock.MagicMock()
+            ctx_mock.return_value = ctx
+            op.return_value.open.side_effect = OSError("reseau")
+            otlp.envoyer("https://collecteur.test/v1/logs", b"{}", {}, fichier_ca="~/ca-prive.pem", tentatives=1)
+            ca_passe = ctx_mock.call_args.kwargs["cafile"]
+            self.assertFalse(ca_passe.startswith("~"))
+            self.assertTrue(ca_passe.endswith("ca-prive.pem"))
+            if hasattr(ssl, "TLSVersion"):
+                self.assertEqual(ctx.minimum_version, ssl.TLSVersion.TLSv1_2)
+        with mock.patch.dict(os.environ, {"SESSION_RETRO_OTLP_COMPRESSION": "zstd"}):
+            cfg = config.charger()
+            self.assertTrue(any("SESSION_RETRO_OTLP_COMPRESSION" in a for a in cfg.avertissements))
 
 
 if __name__ == "__main__":

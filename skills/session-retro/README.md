@@ -2,7 +2,7 @@
 
 Rétrospective quotidienne et automatique des sessions **GitHub Copilot CLI**. Chaque jour, sur le poste du développeur, un job analyse les sessions terminées. Pour chaque agent ou skill utilisé, il classe ce qui s'est passé en `erreur`, `bon_coup` ou `amelioration`, puis envoie le résultat en logs OTLP/HTTP à une application d'observabilité.
 
-Le but est d'améliorer les agents et les skills, pas d'évaluer les personnes. **Deux destinations sont à distinguer** : le service de modèles Copilot reçoit un résumé structuré, sans extrait par défaut ; le collecteur OTLP ne reçoit que des constats pseudonymisés. Seuls `--digest` et `--status` fonctionnent sans appeler l'un ou l'autre.
+Le but est d'améliorer les agents et les skills, pas d'évaluer les personnes. **Deux destinations sont à distinguer** : le service de modèles Copilot reçoit un résumé structuré, sans extrait par défaut ; le collecteur OTLP ne reçoit que des constats pseudonymisés. Seuls `--digest`, `--lister` et `--status` fonctionnent sans appeler l'un ou l'autre.
 
 > **Mise à jour depuis 1.0** : l'installateur conserve `config.env`, mais l'ancienne valeur par défaut `SESSION_RETRO_EXCERPTS=1` ne transmet plus d'extraits, y compris dans l'environnement. Remplacez-la par `0` pour lever l'avertissement. Seule la valeur explicite `copilot` active les extraits. Vérifiez `--status`. Configurez un collecteur HTTPS et un fichier `otlp-headers` privé si vous utilisiez les en-têtes OTEL globaux. Les empreintes SHA-256 de définitions ne sont plus exportées, même lors de la reprise d'une ancienne file.
 
@@ -42,7 +42,7 @@ Les attributs OTLP sont préfixés par `session_retro.`. La ressource ne porte q
 
 1. **Lecture** (`scripts/copilot_format.py`, seul module qui connaît le format de Copilot CLI) : les sessions de `~/.copilot/session-state/` sont lues en lecture seule. Seules les colonnes `id`, `created_at` et `updated_at` de la table `sessions` de `~/.copilot/session-store.db` sont lues.
 2. **Extraction déterministe** (`scripts/extract.py`) : une passe attribue les événements à l'agent et au dernier skill actif dans leur contexte. Un appel d'outil appartient au contexte de son lancement, même si un autre skill démarre avant le résultat. Les appels sans fin connue sont comptés comme indéterminés. Les événements ambigus sont signalés plutôt que rattachés au hasard. Les compteurs couvrent toutes les invocations, même si la chronologie est réduite. Elle privilégie les erreurs, refus, issues et réactions. Les séries d'échecs d'un même outil, reprises réussies et indices d'erreurs courantes sont calculés localement.
-3. **Classification via Copilot** (`scripts/llm.py`) : `copilot -p` reçoit les consignes de `SKILL.md` et le résumé. Le script demande de désactiver outils, MCP, instructions personnalisées et synchronisation. Les noms de cibles et d'outils sont remplacés par des références locales. **Par défaut, aucun extrait**. `SESSION_RETRO_EXCERPTS=copilot` autorise des fragments de messages et d'erreurs (240 caractères maximum) dans le prompt, transmis au service Copilot et potentiellement visibles dans les arguments du processus ou le journal local de Copilot. Le masquage de secrets évidents n'est pas une garantie d'anonymisation.
+3. **Classification via Copilot dans WSL** (`scripts/llm.py`) : le skill utilise la session GitHub Copilot CLI de l'utilisateur dans WSL comme harness (`copilot -p --model fusion --fusion-tier high` par défaut, **Copilot Fusion High**). Si `session_retro.py` est lancé depuis Windows, il délègue automatiquement dans WSL via `wsl.exe` (en ne transmettant que les variables `SESSION_RETRO_*`). Le script demande de désactiver outils, MCP, instructions personnalisées et synchronisation. Les noms de cibles et d'outils sont remplacés par des références locales. **Par défaut, aucun extrait**. `SESSION_RETRO_EXCERPTS=copilot` autorise des fragments de messages et d'erreurs (240 caractères maximum) dans le prompt, transmis au service Copilot et potentiellement visibles dans les arguments du processus ou le journal local de Copilot. Le masquage de secrets évidents n'est pas une garantie d'anonymisation.
 4. **Validation** (`scripts/validate.py`, `scripts/llm.py`). Le script vérifie le schéma, les références du lot, les doublons et les indices disponibles. **Sans extrait utilisateur, 3 types sur 12 sont indisponibles** (`resultat_incorrect`, `consigne_ignoree`, `declenchement_inapproprie`). Le bilan et `--status` le rappellent. Pour `resultat_incorrect`, il faut une réaction après une réponse ou la fin réussie d'une délégation dans la même invocation. Le modèle doit encore déterminer si elle conteste le résultat. Un lot invalide fait rejeter la session entière. Une liste de constats vide reste valide.
 5. **Export** (`scripts/otlp.py`). Le script valide le fichier en attente puis la charge OTLP reconstruite. Il réessaie après une erreur réseau, un HTTP 408, 429 ou certains 5xx. Seul un HTTP 200 avec `{}` ou un objet `partialSuccess` conforme sans enregistrement refusé confirme la réception. Le script isole les lots à réception incertaine dans `rejets/`, notamment si une passerelle répond par une erreur JSON sous HTTP 200. Il ne les marque pas comme exportés et ne les renvoie pas automatiquement.
 6. **Idempotence** (`scripts/state.py`) : une session analysée est ignorée lors des prochaines exécutions automatiques, y compris si elle a repris. `--session` force une nouvelle analyse. Les identifiants de findings sont stables ; dédoublonnez aussi à la réception sur `id_finding` en cas de réponse perdue.
@@ -51,7 +51,7 @@ Les attributs OTLP sont préfixés par `session_retro.`. La ressource ne porte q
 
 ## Installation
 
-Prérequis : Copilot CLI connecté (`copilot login`), `python3` 3.8 ou plus, `bash` et `flock` (paquet `util-linux`). Sous WSL, le timer systemd demande `[boot]` / `systemd=true` dans `/etc/wsl.conf`. Sinon, l'installation utilise le Planificateur de tâches Windows.
+Prérequis : Copilot CLI connecté dans WSL (`copilot login`, ou `gh auth login` / `COPILOT_GITHUB_TOKEN` si le trousseau système est indisponible en mode planifié sans session graphique), `python3` 3.8 ou plus, `bash` et `flock` (paquet `util-linux`). Sous WSL, le timer systemd demande `[boot]` / `systemd=true` dans `/etc/wsl.conf`. Sinon, l'installation utilise le Planificateur de tâches Windows.
 
 ```bash
 bash skills/session-retro/scripts/install.sh
@@ -79,17 +79,23 @@ Ensuite :
 python3 ~/.copilot/skills/session-retro/scripts/session_retro.py --status
 ```
 ```bash
+python3 ~/.copilot/skills/session-retro/scripts/session_retro.py --rapport --heures 24
+```
+```bash
 python3 ~/.copilot/skills/session-retro/scripts/session_retro.py --dry-run --max-sessions 1
 ```
 
-`--dry-run` appelle le modèle et affiche la charge validée, sans l'envoyer au collecteur ni marquer les sessions sources. Les identifiants des appels d'analyse et le bilan d'exécution sont conservés.
+`--rapport` et `--dry-run` appellent le modèle (**Copilot Fusion High** par défaut), sans rien envoyer au collecteur ni marquer les sessions sources. `--rapport` affiche des constats locaux lisibles (avec les vrais noms locaux des agents/skills et le sens des codes de suggestion) pour améliorer vos définitions ; `--dry-run` affiche la charge OTLP pseudonymisée exacte. Les identifiants des appels d'analyse et le bilan d'exécution sont conservés.
 
 ## Exploitation
 
 | Commande | Effet |
 |---|---|
-| `session_retro.py --status` | dernière exécution, sessions par statut, file d'export, planification |
-| `session_retro.py --dry-run` | simulation complète, charge OTLP affichée |
+| `session_retro.py --status` | dernière exécution, modèle, sessions par statut, file d'export, planification |
+| `session_retro.py --lister [--heures 24]` | liste locale des sessions Copilot CLI récentes (dates, état, cibles), sans réseau |
+| `session_retro.py --rapport --heures 24` | rapport local détaillé sur les sessions des dernières 24 h (Copilot, sans export OTLP) |
+| `session_retro.py --rapport --heures 24 --inclure-analysees` | idem, en incluant aussi les sessions déjà marquées comme analysées par le job quotidien |
+| `session_retro.py --dry-run [--heures 24]` | simulation complète, charge OTLP pseudonymisée affichée |
 | `session_retro.py --digest <id>` | aperçu local du résumé (`digest`, ou `lots[].digest` si plusieurs appels), sans appel au modèle ni au collecteur |
 | `session_retro.py --session <id>` | analyse d'une seule session, même récente |
 | `session_retro.py --max-sessions N --max-tokens N` | plafonds pour cette exécution |
@@ -155,7 +161,7 @@ Le format des sessions de Copilot CLI n'est pas documenté. Il a été déduit d
 
 - l'enveloppe des événements de `events.jsonl` et les champs lus pour `skill.invoked`, `subagent.*`, `tool.execution_*`, `permission.completed` et `session.shutdown` ;
 - l'association entre `agentId` et le `toolCallId` d'un sous-agent ;
-- l'identifiant du niveau Copilot Fusion (`--fusion-tier standard`) : l'option existe dans le code, mais n'apparaît pas dans `copilot --help` ;
+- l'identifiant du niveau Copilot Fusion (`--fusion-tier high`, valeur par défaut) : l'option existe dans le code, mais peut ne pas apparaître dans `copilot --help` selon la version ;
 - que `--excluded-tools` et `--deny-tool` répétés retirent bien tous les outils en mode `-p` ;
 - la structure du fichier `--usage-output-file`, utilisée pour compter les tokens (sinon, le budget repose sur une estimation) ;
 - l'emplacement des définitions d'agents personnalisés (`~/.copilot/agents/`, `.github/agents/`) ;

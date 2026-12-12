@@ -107,6 +107,13 @@ class TestLectureReponse(unittest.TestCase):
         sortie, erreurs = self.lire("```json\n" + json.dumps(sortie_valide()) + "\n```")
         self.assertEqual(erreurs, [])
 
+    def test_bom_utf8_accepte(self):
+        import json
+
+        sortie, erreurs = self.lire("\ufeff" + json.dumps(sortie_valide()))
+        self.assertEqual(erreurs, [])
+        self.assertEqual(sortie, sortie_valide())
+
     def test_prose_rejetee(self):
         import json
 

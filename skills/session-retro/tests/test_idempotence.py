@@ -241,7 +241,45 @@ class TestIdempotence(TestAvecEnvironnement):
         self.assertEqual(resultat["code"], 0)
         self.assertIn("analysee 2", resultat["stdout"])
         self.assertIn("Findings acceptés par le collecteur : 4", resultat["stdout"])
+        self.assertIn("Modèle : fusion high", resultat["stdout"])
         self.assertNotIn("/v1/logs", resultat["stdout"])  # l'hôte seulement
+        with mock.patch.dict(os.environ, SESSION_RETRO_MODEL="autre-modele"):
+            autre = self.lancer("--status")
+            self.assertIn("Modèle : autre-modele\n", autre["stdout"])
+
+    def test_heures_lister_rapport_et_inclure_analysees(self):
+        ancien = 946684800  # 2000-01-01
+        os.utime(self.racine / "session-state" / SESSION_C / "events.jsonl", (ancien, ancien))
+        liste = self.lancer("--lister", "--heures", "24")
+        self.assertEqual(liste["code"], 0, liste["stderr"])
+        self.assertEqual(self.appels_copilot(), [])
+        self.assertEqual(self.collecteur.requetes, [])
+        self.assertIn(SESSION_A, liste["stdout"])
+        self.assertNotIn(SESSION_C, liste["stdout"])
+
+        self.assertEqual(self.lancer("--inclure-analysees")["code"], 2)
+        self.assertEqual(self.lancer("--dry-run", "--rapport")["code"], 2)
+        self.assertEqual(self.lancer("--heures", "0")["code"], 2)
+
+        self.assertEqual(self.lancer("--heures", "24")["code"], 0)
+        self.assertEqual(len(self.appels_copilot()), 1)
+        self.assertEqual(nb_logs(self.collecteur), 2)
+
+        # Après export normal, --rapport --heures 24 --inclure-analysees réanalyse localement sans OTLP.
+        rapport = self.lancer("--rapport", "--heures", "24", "--inclure-analysees")
+        self.assertEqual(rapport["code"], 0, rapport["stderr"])
+        self.assertEqual(len(self.appels_copilot()), 2)
+        self.assertEqual(nb_logs(self.collecteur), 2)
+        self.assertIn("generateur-tests", rapport["stdout"])
+        self.assertIn("24 dernières heures", rapport["stdout"])
+
+    def test_etat_corrompu_refuse_sans_ecrasement(self):
+        self.etat.mkdir(parents=True, exist_ok=True)
+        chemin = self.etat / "state.json"
+        chemin.write_text("{corrompu", encoding="utf-8")
+        self.assertEqual(self.lancer("--status")["code"], 2)
+        self.assertEqual(self.lancer()["code"], 2)
+        self.assertEqual(chemin.read_text(encoding="utf-8"), "{corrompu")
 
 
 class TestEchecs(TestAvecEnvironnement):
@@ -288,6 +326,7 @@ class TestCopilotEnEchec(TestAvecEnvironnement):
         self.assertNotIn(SESSION_A, self.etat_json()["sessions"])
         self.lancer("--dry-run")
         self.lancer("--session", SESSION_C)
+        self.lancer("--max-sessions", "0")
         self.assertEqual(self.etat_json()["reprendre_apres"], SESSION_A)
         with mock.patch.dict(os.environ, FAKE_COPILOT_MODE="valide"):
             self.lancer("--max-sessions", "1")
@@ -319,6 +358,23 @@ class TestCopilotEnEchec(TestAvecEnvironnement):
         bilan = self.etat_json()["derniere_execution"]["bilan"]
         self.assertEqual(bilan["sessions_reportees"], 1)
         self.assertEqual((bilan["appels_modele"], bilan["tokens"]), (0, 0))
+
+    def test_extra_path_et_resolution_binaire_wsl(self):
+        import llm
+
+        dossier = self.temp / "bin-wsl"
+        dossier.mkdir()
+        binaire = dossier / "faux-copilot-wsl"
+        binaire.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+        binaire.chmod(0o700)
+        env = llm._environnement(str(dossier))
+        self.assertTrue(env["PATH"].startswith(str(dossier)))
+        resolu, env2 = llm._resoudre_binaire("faux-copilot-wsl", env)
+        self.assertEqual(resolu, "faux-copilot-wsl")
+        with mock.patch.object(llm, "_dossiers_utilisateur_copilot", return_value=[dossier]):
+            resolu3, env3 = llm._resoudre_binaire("faux-copilot-wsl", {"PATH": "/usr/bin:/bin"})
+        self.assertEqual(resolu3, str(binaire))
+        self.assertIn(str(dossier), env3["PATH"])
 
 
 class TestSansCle(TestAvecEnvironnement):

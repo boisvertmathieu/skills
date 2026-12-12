@@ -240,6 +240,62 @@ class TestAntiFuite(TestAvecEnvironnement):
         finally:
             collecteur.fermer()
 
+    def test_rapport_local_jamais_otlp_et_sans_secret(self):
+        collecteur = CollecteurOtlp()
+        try:
+            with self._endpoint(collecteur.url), mock.patch.dict(os.environ, {"SESSION_RETRO_EXCERPTS": "copilot"}):
+                resultat = self.lancer("--rapport")
+            self.assertEqual(resultat["code"], 0, resultat["stderr"])
+            self.assertEqual(collecteur.requetes, [])
+            self.assertEqual(list((self.etat / "file").glob("*.json")), [])
+            self.assertEqual(self.etat_json()["sessions"], {})
+            self.assertIn("generateur-tests", resultat["stdout"])
+            self.assertIn("PREREQUIS_A_DOCUMENTER", resultat["stdout"])
+            self.assertIn("fusion high", resultat["stdout"])
+            for secret in ("ghp_", "AKIA", "sk-ABC", "hunter2", "Sup3rS3cret", "alice@example.com", "/home/alice", "pytest-gen"):
+                self.assertNotIn(secret, resultat["stdout"])
+            appels = self.appels_copilot()
+            self.assertTrue(appels)
+            self.assertIn("high", appels[0]["arguments"])
+        finally:
+            collecteur.fermer()
+
+    def test_diagnostic_copilot_ferme_sans_echo_stderr(self):
+        cas = [
+            (b"error: unknown option '--fusion-tier' secret=ghp_12345", "option CLI"),
+            (b"Not logged in: run copilot login (token=hunter2)", "authentification"),
+            (b"429 Too Many Requests for alice@example.com", "limite d'appels"),
+            (b"Error: unsupported model fusion for secret-org", "modèle indisponible"),
+        ]
+        for brut, attendu in cas:
+            indice = llm._diagnostic_copilot(brut)
+            self.assertIn(attendu, indice)
+            for secret in ("ghp_", "hunter2", "alice@example.com", "secret-org"):
+                self.assertNotIn(secret, indice)
+
+    def test_delegation_wsl_filtre_variables(self):
+        import session_retro
+
+        env = session_retro._env_vers_wsl({
+            "PATH": "C:\\Windows",
+            "OTEL_EXPORTER_OTLP_HEADERS": "Authorization=secret",
+            "SESSION_RETRO_MODEL": "fusion",
+            "SESSION_RETRO_WSL_DISTRO": "Ubuntu",
+            "WSLENV": "EXISTANT/u",
+        })
+        self.assertIn("SESSION_RETRO_MODEL", env["WSLENV"].split(":"))
+        self.assertNotIn("OTEL_EXPORTER_OTLP_HEADERS", env["WSLENV"])
+        self.assertNotIn("SESSION_RETRO_WSL_DISTRO", env["WSLENV"])
+        self.assertEqual(
+            session_retro._chemin_windows_vers_wsl(Path(r"\\wsl.localhost\Ubuntu\home\dev\session_retro.py")),
+            "/home/dev/session_retro.py",
+        )
+        with mock.patch.object(session_retro.subprocess, "run", side_effect=OSError):
+            self.assertEqual(
+                session_retro._chemin_windows_vers_wsl(Path(r"C:\Users\dev\skills\session_retro.py")),
+                "/mnt/c/Users/dev/skills/session_retro.py",
+            )
+
     def _schema(self):
         import session_retro
 

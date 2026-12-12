@@ -108,8 +108,80 @@ class TestLectureFormat(unittest.TestCase):
         self.assertFalse([a for a in arguments if a.startswith("--allow-tool")])
 
     def test_niveau_fusion_absent_pour_un_autre_modele(self):
-        arguments = copilot_format.arguments_analyse(FIXTURES, "autre-modele", "standard", "id", Path("/x"), Path("/u"))
+        arguments = copilot_format.arguments_analyse(FIXTURES, "autre-modele", "high", "id", Path("/x"), Path("/u"))
         self.assertNotIn("--fusion-tier", arguments)
+
+    def test_defaut_modele_fusion_high(self):
+        import config
+
+        self.assertEqual(config.DEFAUTS["SESSION_RETRO_MODEL"], "fusion")
+        self.assertEqual(config.DEFAUTS["SESSION_RETRO_FUSION_TIER"], "high")
+        exemple = config.lire_fichier_env(FIXTURES.parents[2] / "config" / "config.example.env")
+        self.assertEqual(exemple["SESSION_RETRO_MODEL"], "fusion")
+        self.assertEqual(exemple["SESSION_RETRO_FUSION_TIER"], "high")
+        arguments = copilot_format.arguments_analyse(
+            FIXTURES, config.DEFAUTS["SESSION_RETRO_MODEL"], config.DEFAUTS["SESSION_RETRO_FUSION_TIER"],
+            "id", Path("/tmp/x"), Path("/tmp/u.json"),
+        )
+        self.assertEqual(arguments[arguments.index("--model") + 1], "fusion")
+        self.assertEqual(arguments[arguments.index("--fusion-tier") + 1], "high")
+
+    def test_parent_tool_call_id_instance_et_erreurs_objet(self):
+        with tempfile.TemporaryDirectory() as temp:
+            racine = Path(temp)
+            dossier = racine / "session-state" / "s1"
+            dossier.mkdir(parents=True)
+            evenements = [
+                {"type": "subagent.started", "timestamp": "2026-11-02T10:00:00Z",
+                 "data": {"agentName": "explore", "toolCallId": "tc1", "agentId": "inst-1"}},
+                {"type": "subagent.started", "timestamp": "2026-11-02T10:00:01Z",
+                 "data": {"agentType": "task", "toolCallId": "tc2", "agentId": "inst-2"}},
+                {"type": "tool.execution_start", "timestamp": "2026-11-02T10:00:02Z",
+                 "data": {"toolCallId": "o1", "toolName": "grep", "parentToolCallId": "tc1"}},
+                {"type": "tool.execution_complete", "timestamp": "2026-11-02T10:00:03Z",
+                 "data": {"toolCallId": "o1", "success": True, "parentToolCallId": "tc1"}},
+                {"type": "tool.execution_complete", "timestamp": "2026-11-02T10:00:04Z", "agentId": "inst-2",
+                 "data": {"toolCallId": "o2", "toolName": "bash", "success": False, "error": "unknown option --foo"}},
+                {"type": "subagent.completed", "timestamp": "2026-11-02T10:00:05Z",
+                 "data": {"agentId": "inst-1"}},
+                {"type": "subagent.failed", "timestamp": "2026-11-02T10:00:06Z",
+                 "data": {"agentId": "inst-2", "error": {"code": "ERR", "message": "No module named foo"}}},
+                {"type": "session.shutdown", "timestamp": "2026-11-02T10:00:10Z", "data": {"shutdownType": "routine"}},
+            ]
+            (dossier / "events.jsonl").write_text("\n".join(map(json.dumps, evenements)), encoding="utf-8")
+            lue = lire("s1", racine)
+            self.assertEqual(lue.debut, datetime(2026, 11, 2, 10, 0, 0, tzinfo=timezone.utc))
+            extraction = extract.extraire(lue)
+            self.assertEqual(extraction.resume_session["faits_sans_agent_identifie"], 0)
+            explore, task = extraction.cibles
+            self.assertEqual((explore.nom, explore.compteurs["appels_outils"], explore.signaux["agents_termines"]), ("explore", 1, 1))
+            self.assertEqual((task.nom, task.compteurs["echecs_outils"], task.compteurs["erreurs"]), ("task", 1, 1))
+            self.assertEqual(task.signaux["option_invalide"], 1)
+            self.assertEqual(task.signaux["dependance_manquante"], 1)
+
+    def test_tour_outils_sans_texte_ne_cree_pas_de_fausse_reponse(self):
+        with tempfile.TemporaryDirectory() as temp:
+            racine = Path(temp)
+            dossier = racine / "session-state" / "s2"
+            dossier.mkdir(parents=True)
+            evenements = [
+                {"type": "skill.invoked", "timestamp": "2026-11-02T10:00:00Z", "data": {"name": "s"}},
+                {"type": "assistant.message", "timestamp": "2026-11-02T10:00:01Z",
+                 "data": {"content": "", "toolRequests": [{"toolCallId": "t1", "name": "bash"}]}},
+                {"type": "tool.execution_start", "timestamp": "2026-11-02T10:00:02Z",
+                 "data": {"toolCallId": "t1", "toolName": "bash"}},
+                {"type": "tool.execution_complete", "timestamp": "2026-11-02T10:00:03Z",
+                 "data": {"toolCallId": "t1", "success": True}},
+                {"type": "user.message", "timestamp": "2026-11-02T10:00:04Z", "data": {"content": "continue"}},
+                {"type": "session.shutdown", "timestamp": "2026-11-02T10:00:05Z", "data": {"shutdownType": "routine"}},
+            ]
+            (dossier / "events.jsonl").write_text("\n".join(map(json.dumps, evenements)), encoding="utf-8")
+            for extraits in (False, True):
+                cible, = extract.extraire(lire("s2", racine, extraits=extraits), extraits=extraits).cibles
+                genres = [e["e"] for e in cible.chronologie]
+                self.assertNotIn("reponse_finale", genres)
+                self.assertNotIn("reaction_utilisateur", genres)
+                self.assertIn("message_utilisateur", genres)
 
 
 class TestReprises(TestAvecEnvironnement):
@@ -255,7 +327,12 @@ class TestExtracteur(unittest.TestCase):
 
     def test_nettoyer(self):
         self.assertEqual(extract.nettoyer("Bearer abcdefghijklmnop"), "Bearer [secret]")
+        self.assertEqual(extract.nettoyer("Basic dXNlcjpwYXNzMTIz"), "Basic [secret]")
         self.assertEqual(extract.nettoyer("api_key: 12345678"), "api_key: [secret]")
+        self.assertEqual(extract.nettoyer("client_secret=supersecret"), "client_secret=[secret]")
+        self.assertEqual(extract.nettoyer("ASIAABCDEFGHIJKLMNOP"), "[secret]")
+        self.assertEqual(extract.nettoyer("/mnt/c/Users/alice/code/app.py"), "~/code/app.py")
+        self.assertEqual(extract.nettoyer(r"\\wsl.localhost\Ubuntu\home\alice\projet"), r"~\projet")
         self.assertIn("[cle_privee]", extract.nettoyer("-----BEGIN RSA PRIVATE KEY-----\nabc\n-----END RSA PRIVATE KEY-----"))
         self.assertEqual(len(extract.nettoyer("mot " * 300)), extract.LONGUEUR_EXTRAIT)
         self.assertEqual(extract.nettoyer("x" * 1000), "[valeur_longue]")
