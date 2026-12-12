@@ -274,7 +274,9 @@ class TestAntiFuite(TestAvecEnvironnement):
             for secret in ("ghp_", "hunter2", "alice@example.com", "secret-org"):
                 self.assertNotIn(secret, indice)
         self.assertTrue(llm._option_fusion_inconnue(b"", b"unknown flag: --fusion-tier"))
-        self.assertTrue(llm._option_fusion_inconnue(b"flag provided but not defined: -fusion-tier --fusion-tier", b""))
+        self.assertTrue(llm._option_fusion_inconnue(b"flag provided but not defined: -fusion-tier", b""))
+        self.assertTrue(llm._option_fusion_inconnue(b"Unknown argument: fusion-tier", b""))
+        self.assertTrue(llm._option_fusion_inconnue(b"error: unrecognized arguments: --fusion-tier high", b""))
 
     def test_delegation_wsl_filtre_variables(self):
         import session_retro

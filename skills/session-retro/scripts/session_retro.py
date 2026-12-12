@@ -223,6 +223,7 @@ class Execution:
         self.constats_locaux: List[Dict[str, Any]] = []
         self.cibles_vues: Dict[Tuple[str, str], int] = {}
         self.sessions_deja_analysees: int = 0
+        self.sessions_ignorees_plafond: int = 0
         self.derniere_erreur_copilot: str = ""
 
     def _limite_fenetre(self) -> datetime:
@@ -361,8 +362,10 @@ class Execution:
     def analyser(self, candidates: List[SessionDisque], forcer: bool) -> None:
         consignes = llm.consignes_classification()
         analysees = 0
-        for disque in candidates:
+        self.sessions_ignorees_plafond = 0
+        for idx, disque in enumerate(candidates):
             if analysees >= self.max_sessions:
+                self.sessions_ignorees_plafond = len(candidates) - idx
                 break
             try:
                 lue = copilot_format.lire_session(disque, self.racine, self.cfg.extraits)
@@ -581,7 +584,7 @@ def lister_sessions_locales(cfg: configuration.Config, heures: Optional[int]) ->
         extraction = extract.extraire(lue, extraits=False)
         statut = (etat.statut(lue.identifiant) or {}).get("statut", "nouvelle")
         horodatage = iso(lue.derniere_activite or disque.derniere_modification or maintenant())
-        cibles = ", ".join(f"{c.type}:{c.nom}" for c in extraction.cibles) or "aucune cible"
+        cibles = ", ".join(f"{c.type}:{' '.join(c.nom.split())}" for c in extraction.cibles) or "aucune cible"
         lignes.append(f"{lue.identifiant}  {horodatage}  {'terminee' if terminee else 'en_cours':8s}  {statut:10s}  {cibles}")
     fenetre = f"{heures} dernières heures" if heures is not None else f"{cfg.entier('SESSION_RETRO_LOOKBACK_DAYS')} derniers jours"
     print(f"Sessions Copilot CLI ({fenetre}) : {len(lignes)}")
@@ -593,7 +596,7 @@ def lister_sessions_locales(cfg: configuration.Config, heures: Optional[int]) ->
 def formater_rapport_local(execution: Execution, heures: Optional[int], session_cible: Optional[str] = None) -> str:
     """Rapport local lisible pour rétroaction sur les agents et skills (jamais exporté en OTLP)."""
     if session_cible is not None:
-        fenetre = f"session {session_cible[:8]}"
+        fenetre = f"session {' '.join(session_cible.split())[:8]}"
     elif heures is not None:
         fenetre = f"{heures} dernières heures"
     else:
@@ -626,6 +629,12 @@ def formater_rapport_local(execution: Execution, heures: Optional[int], session_
             f"(sans arrêt explicite ni {execution.cfg.entier('SESSION_RETRO_IDLE_HOURS')} h d'inactivité) ; "
             "ajoutez `--inclure-en-cours` pour les inclure dans le rapport local "
             "(ou utilisez `--lister` puis `--session <id> --rapport`)."
+        )
+    if execution.sessions_ignorees_plafond > 0:
+        lignes.append(
+            f"- Plafond `--max-sessions` ({execution.max_sessions}) atteint : "
+            f"{execution.sessions_ignorees_plafond} session(s) candidate(s) non examinée(s) "
+            "(augmentez `--max-sessions` pour un rapport complet)."
         )
     if not execution.cfg.extraits:
         lignes.append(f"- Note : {LIMITES_SANS_EXTRAITS}")
@@ -744,8 +753,20 @@ def main(argv: Optional[List[str]] = None) -> int:
     if args.max_tokens is not None and args.max_tokens < 0:
         journal("--max-tokens doit être positif ou nul.")
         return CODE_CONFIG
-    if args.dry_run and args.rapport:
-        journal("choisissez --dry-run (charge OTLP) ou --rapport (constats locaux).")
+    modes_actifs = [
+        drapeau for drapeau, actif in (
+            ("--status", args.status),
+            ("--lister", args.lister),
+            ("--digest", args.digest is not None),
+            ("--dry-run", args.dry_run),
+            ("--rapport", args.rapport),
+        ) if actif
+    ]
+    if len(modes_actifs) > 1:
+        journal(f"options exclusives combinées ({', '.join(modes_actifs)}) : choisissez un seul mode.")
+        return CODE_CONFIG
+    if args.session is not None and (args.status or args.lister or args.digest is not None):
+        journal("--session ne peut pas être combiné avec --status, --lister ou --digest.")
         return CODE_CONFIG
     if args.inclure_analysees and not (args.dry_run or args.rapport):
         journal("--inclure-analysees est réservé à --dry-run ou --rapport pour préserver l'idempotence OTLP.")
@@ -754,7 +775,11 @@ def main(argv: Optional[List[str]] = None) -> int:
         journal("--inclure-en-cours est réservé à --dry-run ou --rapport pour éviter d'exporter des sessions incomplètes.")
         return CODE_CONFIG
 
-    cfg = configuration.charger()
+    try:
+        cfg = configuration.charger()
+    except configuration.ErreurConfig as exc:
+        journal(str(exc))
+        return CODE_CONFIG
     if args.status:
         configuration.avertir(cfg)
         try:
@@ -766,6 +791,9 @@ def main(argv: Optional[List[str]] = None) -> int:
     if args.lister:
         if args.heures is None and cfg.entier("SESSION_RETRO_LOOKBACK_DAYS") < 1:
             journal("SESSION_RETRO_LOOKBACK_DAYS doit être strictement positif.")
+            return CODE_CONFIG
+        if cfg.entier("SESSION_RETRO_IDLE_HOURS") < 0:
+            journal("SESSION_RETRO_IDLE_HOURS doit être positif ou nul.")
             return CODE_CONFIG
         try:
             return lister_sessions_locales(cfg, args.heures)
@@ -807,6 +835,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         journal("SESSION_RETRO_IDLE_HOURS doit être positif ou nul.")
         return CODE_CONFIG
     if (cfg.entier("SESSION_RETRO_LLM_TIMEOUT_S") < 1 or cfg.entier("SESSION_RETRO_OTLP_TIMEOUT_S") < 1
+            or cfg.entier("SESSION_RETRO_OTLP_TENTATIVES") < 1
             or cfg.entier("SESSION_RETRO_MAX_TENTATIVES_ANALYSE") < 1 or cfg.entier("SESSION_RETRO_MAX_TOKENS_SESSION") < 1):
         journal("les délais, tentatives et plafond de résumé doivent être strictement positifs.")
         return CODE_CONFIG
@@ -829,7 +858,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         except ErreurCle as exc:
             journal(f"{exc} — lancez scripts/install.sh pour créer la configuration.")
             return CODE_CONFIG
-        except ErreurEtat as exc:
+        except (ErreurEtat, configuration.ErreurConfig) as exc:
             journal(str(exc))
             return CODE_CONFIG
         configuration.avertir(cfg, ignorer_endpoint_fictif=args.rapport)

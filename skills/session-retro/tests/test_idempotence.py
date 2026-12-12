@@ -397,12 +397,81 @@ class TestIdempotence(TestAvecEnvironnement):
         for var, val in (
             ("SESSION_RETRO_LLM_TIMEOUT_S", "0"),
             ("SESSION_RETRO_OTLP_TIMEOUT_S", "-1"),
+            ("SESSION_RETRO_OTLP_TENTATIVES", "0"),
             ("SESSION_RETRO_IDLE_HOURS", "-1"),
             ("SESSION_RETRO_MAX_TENTATIVES_ANALYSE", "0"),
             ("SESSION_RETRO_MAX_TOKENS_SESSION", "0"),
         ):
             with mock.patch.dict(os.environ, {var: val}):
                 self.assertEqual(self.lancer("--dry-run")["code"], 2, (var, val))
+
+    def test_modes_conflictuels_config_tilde_cle_binaire_et_plafond_rapport(self):
+        import config as configuration
+        import llm
+
+        # Combinaisons d'options exclusives refusées avec CODE_CONFIG (2)
+        for args in (
+            ("--lister", "--rapport"),
+            ("--status", "--dry-run"),
+            ("--digest", SESSION_A, "--rapport"),
+            ("--lister", "--session", SESSION_A),
+            ("--status", "--session", SESSION_A),
+        ):
+            self.assertEqual(self.lancer(*args)["code"], 2, args)
+
+        # --lister valide aussi SESSION_RETRO_IDLE_HOURS
+        with mock.patch.dict(os.environ, {"SESSION_RETRO_IDLE_HOURS": "-1"}):
+            self.assertEqual(self.lancer("--lister")["code"], 2)
+
+        # SESSION_RETRO_CONFIG avec ~ est développé ; vide revient au défaut
+        cfg_tilde = self.temp / "perso.env"
+        cfg_tilde.write_text("SESSION_RETRO_SERVICE_NAME=service-tilde\n", encoding="utf-8")
+        with mock.patch.dict(os.environ, {"HOME": str(self.temp), "SESSION_RETRO_CONFIG": "~/perso.env"}):
+            self.assertEqual(configuration.charger().texte("SESSION_RETRO_SERVICE_NAME"), "service-tilde")
+        with mock.patch.dict(os.environ, {"HOME": str(self.temp), "SESSION_RETRO_CONFIG": ""}):
+            self.assertEqual(configuration.charger().texte("SESSION_RETRO_SERVICE_NAME"), "session-retro")
+
+        # Fichiers non UTF-8 (hmac.key, config.env) retournent proprement CODE_CONFIG sans traceback
+        cle_bin = self.temp / "bin.key"
+        cle_bin.write_bytes(b"\xff\xfe" * 32)
+        cle_bin.chmod(0o600)
+        with mock.patch.dict(os.environ, {"SESSION_RETRO_HMAC_KEY_FILE": str(cle_bin)}):
+            self.assertEqual(self.lancer("--dry-run")["code"], 2)
+        cfg_bin = self.temp / "bin.env"
+        cfg_bin.write_bytes(b"\xff\xfe=1\n")
+        with mock.patch.dict(os.environ, {"SESSION_RETRO_CONFIG": str(cfg_bin)}):
+            self.assertEqual(self.lancer("--status")["code"], 2)
+
+        # --rapport signale le plafond --max-sessions lorsque des candidates restent
+        rapport = self.lancer("--rapport", "--max-sessions", "1")
+        self.assertEqual(rapport["code"], 0, rapport["stderr"])
+        self.assertIn("--max-sessions", rapport["stdout"])
+        self.assertIn("non examinée(s)", rapport["stdout"])
+
+        # --lister neutralise les retours à la ligne dans un nom de cible
+        journal = self.racine / "session-state" / SESSION_B / "events.jsonl"
+        journal.write_text(
+            json.dumps({"type": "skill.invoked", "timestamp": "2026-11-02T10:00:00Z", "data": {"name": "a\nfake-line"}}) + "\n",
+            encoding="utf-8",
+        )
+        liste = self.lancer("--lister")
+        self.assertEqual(liste["code"], 0)
+        self.assertFalse(any(l.startswith("fake-line") for l in liste["stdout"].splitlines()))
+
+        # _resoudre_binaire ignore un dossier candidat inaccessible (EACCES)
+        bloque = self.temp / "bloque"
+        ok_dir = self.temp / "ok-dir"
+        bloque.mkdir()
+        ok_dir.mkdir()
+        (ok_dir / "faux-cli").write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+        (ok_dir / "faux-cli").chmod(0o700)
+        bloque.chmod(0o000)
+        try:
+            with mock.patch.object(llm, "_dossiers_utilisateur_copilot", return_value=[bloque, ok_dir]):
+                resolu, _ = llm._resoudre_binaire("faux-cli", {"PATH": "/nonexistent"})
+            self.assertEqual(resolu, str(ok_dir / "faux-cli"))
+        finally:
+            bloque.chmod(0o700)
 
     def test_compteurs_extremes_bornes_au_schema(self):
         journal = self.racine / "session-state" / SESSION_B / "events.jsonl"

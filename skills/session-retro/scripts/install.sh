@@ -18,7 +18,7 @@ SUR_PLACE=0
 DESTINATION="${COPILOT_HOME:-$HOME/.copilot}/skills/session-retro"
 CLE_SOURCE=""
 
-usage() { sed -n '2,12p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; }
+usage() { sed -n '2,/^[^#]/s/^# \{0,1\}//p' "${BASH_SOURCE[0]}"; }
 erreur() { echo "erreur : $*" >&2; exit 1; }
 info() { echo "• $*"; }
 

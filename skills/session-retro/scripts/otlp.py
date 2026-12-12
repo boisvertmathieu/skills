@@ -15,6 +15,7 @@ import json
 import math
 import os
 import re
+import secrets
 import ssl
 import tempfile
 import time
@@ -300,10 +301,21 @@ class File:
         self.dossier.mkdir(parents=True, exist_ok=True, mode=0o700)
         horodatage = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%f")
         chemin = self.dossier / f"{horodatage}-{cle[:16]}.json"
+        if chemin.exists():
+            chemin = self.dossier / f"{horodatage}-{cle[:16]}-{secrets.token_hex(4)}.json"
         descripteur, temporaire = tempfile.mkstemp(dir=str(self.dossier), prefix=".file.")
-        with os.fdopen(descripteur, "w", encoding="utf-8") as fichier:
-            json.dump({"findings": findings}, fichier, ensure_ascii=False, sort_keys=True)
-        os.replace(temporaire, chemin)
+        try:
+            with os.fdopen(descripteur, "w", encoding="utf-8") as fichier:
+                json.dump({"findings": findings}, fichier, ensure_ascii=False, sort_keys=True)
+                fichier.flush()
+                os.fsync(fichier.fileno())
+            os.replace(temporaire, chemin)
+        except BaseException:
+            try:
+                os.unlink(temporaire)
+            except OSError:
+                pass
+            raise
         return chemin
 
     def fichiers(self) -> List[Path]:

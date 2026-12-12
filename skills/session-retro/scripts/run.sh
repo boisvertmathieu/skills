@@ -4,7 +4,16 @@
 set -euo pipefail
 
 DOSSIER="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-CONFIG="${SESSION_RETRO_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/session-retro/config.env}"
+
+etendre_tilde() {
+  case "$1" in
+    "~")   printf '%s\n' "$HOME" ;;
+    "~/"*) printf '%s\n' "$HOME/${1#\~/}" ;;
+    *)     printf '%s\n' "$1" ;;
+  esac
+}
+
+CONFIG="$(etendre_tilde "${SESSION_RETRO_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/session-retro/config.env}")"
 
 lire_config() {  # lire_config CLE : valeur dans config.env, sans exécuter le fichier
   [ -f "$CONFIG" ] || return 0
@@ -15,7 +24,7 @@ lire_config() {  # lire_config CLE : valeur dans config.env, sans exécuter le f
 
 ETAT="${SESSION_RETRO_STATE_DIR:-$(lire_config SESSION_RETRO_STATE_DIR)}"
 ETAT="${ETAT:-${XDG_STATE_HOME:-$HOME/.local/state}/session-retro}"
-ETAT="${ETAT/#\~/$HOME}"
+ETAT="$(etendre_tilde "$ETAT")"
 mkdir -p "$ETAT"
 chmod 700 "$ETAT"
 
@@ -27,10 +36,7 @@ if [ -n "$EXTRA_PATH" ]; then
   IFS=':' read -r -a _EXTRA_SEGMENTS <<< "$EXTRA_PATH"
   for _seg in "${_EXTRA_SEGMENTS[@]}"; do
     [ -n "$_seg" ] || continue
-    case "$_seg" in
-      "~")   _seg="$HOME" ;;
-      "~/"*) _seg="$HOME/${_seg#\~/}" ;;
-    esac
+    _seg="$(etendre_tilde "$_seg")"
     EXTRA_EXP="${EXTRA_EXP:+$EXTRA_EXP:}$_seg"
   done
   EXTRA_PATH="$EXTRA_EXP"

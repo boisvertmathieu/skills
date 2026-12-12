@@ -45,7 +45,7 @@ class Etat:
         }
         if self.chemin.is_file():
             try:
-                contenu = json.loads(self.chemin.read_text(encoding="utf-8"))
+                contenu = json.loads(self.chemin.read_text(encoding="utf-8-sig"))
             except (OSError, ValueError) as exc:
                 raise ErreurEtat(f"fichier d'état illisible : {self.chemin}") from exc
             if not isinstance(contenu, dict) or contenu.get("version") != VERSION_ETAT:

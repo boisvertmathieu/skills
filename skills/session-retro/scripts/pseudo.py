@@ -40,8 +40,9 @@ def lire_cle(chemin: Path) -> bytes:
         raise ErreurCle("clé HMAC non privée (chmod 600 requis)")
     try:
         cle = chemin.read_text(encoding="utf-8-sig").strip().encode("utf-8")
-    except OSError as exc:
-        raise ErreurCle(f"clé HMAC illisible : {chemin} ({exc.strerror})") from exc
+    except (OSError, UnicodeDecodeError) as exc:
+        detail = getattr(exc, "strerror", None) or "encodage UTF-8 invalide"
+        raise ErreurCle(f"clé HMAC illisible : {chemin} ({detail})") from exc
     if len(cle) < LONGUEUR_CLE_MIN:
         raise ErreurCle(f"clé HMAC trop courte dans {chemin} (minimum {LONGUEUR_CLE_MIN} caractères)")
     return cle

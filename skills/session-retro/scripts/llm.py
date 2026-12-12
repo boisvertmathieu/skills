@@ -159,7 +159,7 @@ def _environnement(extra_path: str = "") -> Dict[str, str]:
     env = {k: v for k, v in os.environ.items() if not k.startswith(("OTEL_", "COPILOT_OTEL_", "SESSION_RETRO_"))}
     env["NO_COLOR"] = "1"
     if extra_path:
-        morceaux = [os.path.expanduser(p) for p in extra_path.split(os.pathsep) if p.strip()]
+        morceaux = [os.path.expanduser(p.strip()) for p in extra_path.split(os.pathsep) if p.strip()]
         if morceaux:
             existant = env.get("PATH", "")
             env["PATH"] = os.pathsep.join(morceaux + ([existant] if existant else []))
@@ -209,22 +209,31 @@ def _resoudre_binaire(binaire: str, env: Dict[str, str]) -> Tuple[str, Dict[str,
         if not shutil.which(resolu, path=env.get("PATH", "")):
             for dossier in dossiers:
                 candidat = dossier / resolu
-                if candidat.is_file() and os.access(candidat, os.X_OK):
-                    resolu = str(candidat)
-                    ajouts.append(str(dossier))
-                    break
+                try:
+                    if candidat.is_file() and os.access(candidat, os.X_OK):
+                        resolu = str(candidat)
+                        ajouts.append(str(dossier))
+                        break
+                except OSError:
+                    continue
     else:
         parent = Path(resolu).parent
-        if parent.is_dir():
-            dossiers = [parent] + [d for d in dossiers if d != parent]
+        try:
+            if parent.is_dir():
+                dossiers = [parent] + [d for d in dossiers if d != parent]
+        except OSError:
+            pass
     chemin_actuel = os.pathsep.join(ajouts + ([env["PATH"]] if env.get("PATH") else []))
     if not shutil.which("node", path=chemin_actuel):
         for dossier in dossiers:
             candidat = dossier / "node"
-            if candidat.is_file() and os.access(candidat, os.X_OK):
-                if str(dossier) not in ajouts:
-                    ajouts.append(str(dossier))
-                break
+            try:
+                if candidat.is_file() and os.access(candidat, os.X_OK):
+                    if str(dossier) not in ajouts:
+                        ajouts.append(str(dossier))
+                    break
+            except OSError:
+                continue
     if ajouts:
         env = dict(env)
         existant = env.get("PATH", "")
@@ -234,26 +243,27 @@ def _resoudre_binaire(binaire: str, env: Dict[str, str]) -> Tuple[str, Dict[str,
 
 _DIAGNOSTICS_COPILOT = (
     (re.compile(
-        r"(?:unknown|unrecognized|invalid|no such)\s+(?:option|flag)|"
+        r"(?:unknown|unrecognized|invalid|no such)\s+(?:option|flag|arguments?)|"
         r"unexpected\s+(?:argument|option|flag)|"
-        r"invalid\s+(?:argument|value)|"
+        r"invalid\s+value|"
         r"flag\s+provided\s+but\s+not\s+defined",
         re.I,
     ),
      "option CLI non reconnue : vérifiez la version de Copilot CLI et SESSION_RETRO_MODEL / SESSION_RETRO_FUSION_TIER"),
-    (re.compile(r"not logged in|authenticate|unauthorized|login required|copilot login|missing.*token|expired.*token", re.I),
+    (re.compile(r"not logged in|authenticate|unauthori[sz]ed|login required|copilot login|missing.{0,40}token|expired.{0,40}token", re.I),
      "authentification Copilot requise : vérifiez votre session GitHub Copilot dans WSL (copilot login)"),
     (re.compile(r"rate limit|too many requests|\b429\b|quota exceeded", re.I),
      "limite d'appels Copilot atteinte"),
-    (re.compile(r"unknown model|invalid model|unsupported model|model .* not (?:found|available)|fusion.*(?:unavailable|not enabled|unsupported)", re.I),
+    (re.compile(r"unknown model|invalid model|unsupported model|model [^\r\n]{1,80}? not (?:found|available)|fusion[^\r\n]{0,80}(?:unavailable|not enabled|unsupported)", re.I),
      "modèle indisponible : vérifiez SESSION_RETRO_MODEL et SESSION_RETRO_FUSION_TIER"),
 )
 _MOTIF_OPTION_FUSION = re.compile(
-    r"(?:unknown|unrecognized|invalid|no such)\s+(?:option|flag)|"
+    r"(?:unknown|unrecognized|invalid|no such)\s+(?:option|flag|arguments?)|"
     r"unexpected\s+(?:argument|option|flag)|"
     r"flag\s+provided\s+but\s+not\s+defined",
     re.I,
 )
+_MOTIF_NOM_FUSION_TIER = re.compile(r"(?:--?)?fusion-tier\b", re.I)
 
 
 def _texte_sortie_erreur(stderr_brut: bytes, stdout_brut: bytes = b"") -> str:
@@ -272,7 +282,7 @@ def _diagnostic_copilot(stderr_brut: bytes, stdout_brut: bytes = b"") -> str:
 
 def _option_fusion_inconnue(stderr_brut: bytes, stdout_brut: bytes = b"") -> bool:
     texte = _texte_sortie_erreur(stderr_brut, stdout_brut)
-    return "--fusion-tier" in texte and bool(_MOTIF_OPTION_FUSION.search(texte))
+    return bool(_MOTIF_NOM_FUSION_TIER.search(texte) and _MOTIF_OPTION_FUSION.search(texte))
 
 
 def appeler_copilot(
@@ -314,7 +324,7 @@ def appeler_copilot(
             )
             tokens = copilot_format.tokens_usage(fichier_usage)
             if resultat.returncode != 0:
-                if (i == 0 and len(options_fusion) > 1 and tokens is None
+                if (i == 0 and len(options_fusion) > 1 and not tokens
                         and _option_fusion_inconnue(resultat.stderr, resultat.stdout)):
                     continue
                 indice = _diagnostic_copilot(resultat.stderr, resultat.stdout)

@@ -243,3 +243,53 @@ class TestPlanification(unittest.TestCase):
             self.assertEqual(ok.returncode, 0)
             cfg = (home / ".config/session-retro/config.env").read_text(encoding="utf-8")
             self.assertIn(f"SESSION_RETRO_COPILOT_BIN={mise}/copilot", cfg)
+
+    def test_aide_scripts_tilde_strict_et_garde_fou_purge_normalise(self):
+        for script in ("install.sh", "uninstall.sh"):
+            aide = subprocess.run(
+                ["bash", str(DOSSIER_SKILL / "scripts" / script), "--help"],
+                capture_output=True, text=True, check=True,
+            )
+            self.assertNotIn("set -euo pipefail", aide.stdout, script)
+
+        with tempfile.TemporaryDirectory() as temp:
+            home = Path(temp) / "home"
+            home.mkdir()
+            (home / "temoin.txt").write_text("conserver", encoding="utf-8")
+            cfg_dir = home / ".config" / "session-retro"
+            cfg_dir.mkdir(parents=True)
+            cfg = home / "ma-config.env"
+            (home / "bin-run").mkdir()
+            faux_py = home / "bin-run" / "python3"
+            faux_py.write_text('#!/bin/sh\nprintf "%s\\n" "$PATH"\n', encoding="utf-8")
+            faux_py.chmod(0o700)
+            cfg.write_text(
+                "SESSION_RETRO_STATE_DIR=~/etat-tilde\n"
+                "SESSION_RETRO_EXTRA_PATH=~/bin-run:~autre/bin\n",
+                encoding="utf-8",
+            )
+            env = {
+                "HOME": str(home),
+                "PATH": "/usr/bin:/bin",
+                "LANG": "C.UTF-8",
+                "SESSION_RETRO_CONFIG": "~/ma-config.env",
+            }
+            sortie_run = subprocess.run(
+                ["bash", str(DOSSIER_SKILL / "scripts/run.sh")],
+                env=env, capture_output=True, text=True, check=True,
+            )
+            self.assertTrue((home / "etat-tilde" / "session-retro.lock").exists())
+            self.assertIn(f"{home}/bin-run:~autre/bin:", sortie_run.stdout)
+            self.assertNotIn(f"{home}autre", sortie_run.stdout)
+
+            # uninstall.sh --purger ne doit jamais supprimer $HOME même avec //, /., ou sub/..
+            for dangereux in (f"{home}//", f"{home}/.", f"{home}/sub/..", "."):
+                cfg_dir.mkdir(parents=True, exist_ok=True)
+                (cfg_dir / "config.env").write_text(f"SESSION_RETRO_STATE_DIR={dangereux}\n", encoding="utf-8")
+                res = subprocess.run(
+                    ["bash", str(DOSSIER_SKILL / "scripts/uninstall.sh"), "--purger"],
+                    env={"HOME": str(home), "PATH": "/usr/bin:/bin", "LANG": "C.UTF-8"},
+                    capture_output=True, text=True, check=True,
+                )
+                self.assertTrue((home / "temoin.txt").exists(), dangereux)
+                self.assertIn("chemin non purgé par sécurité", res.stderr, dangereux)

@@ -27,13 +27,17 @@ AVERTISSEMENT_ENDPOINT_FICTIF = (
 )
 
 
+class ErreurConfig(ValueError):
+    pass
+
+
 def est_endpoint_fictif(url: str) -> bool:
     return "example.invalid" in url.lower()
 
 
 def _xdg(variable: str, defaut: str) -> Path:
-    valeur = os.environ.get(variable)
-    return Path(valeur) if valeur else Path.home() / defaut
+    valeur = os.environ.get(variable, "").strip()
+    return Path(os.path.expanduser(valeur)) if valeur else Path.home() / defaut
 
 
 def dossier_config() -> Path:
@@ -106,7 +110,11 @@ def lire_fichier_env(chemin: Path) -> Dict[str, str]:
     valeurs: Dict[str, str] = {}
     if not chemin.is_file():
         return valeurs
-    for ligne in chemin.read_text(encoding="utf-8-sig").splitlines():
+    try:
+        texte = chemin.read_text(encoding="utf-8-sig")
+    except (OSError, UnicodeDecodeError) as exc:
+        raise ErreurConfig(f"fichier de configuration illisible : {chemin}") from exc
+    for ligne in texte.splitlines():
         ligne = ligne.strip()
         if not ligne or ligne.startswith("#") or "=" not in ligne:
             continue
@@ -215,7 +223,11 @@ class Config:
         noms: List[str] = []
         for chemin in (DOSSIER_SKILL / "config" / "noms-autorises.txt", self.chemin("SESSION_RETRO_NOMS_AUTORISES_FILE")):
             if chemin.is_file():
-                for ligne in chemin.read_text(encoding="utf-8-sig").splitlines():
+                try:
+                    lignes = chemin.read_text(encoding="utf-8-sig").splitlines()
+                except (OSError, UnicodeDecodeError) as exc:
+                    raise ErreurConfig(f"liste de noms autorisés illisible : {chemin}") from exc
+                for ligne in lignes:
                     ligne = ligne.split("#", 1)[0].strip().lower()
                     if ligne:
                         noms.append(ligne)
@@ -224,7 +236,12 @@ class Config:
 
 def charger(fichier: Optional[Path] = None) -> Config:
     cfg_dir = dossier_config()
-    chemin_fichier = Path(fichier) if fichier is not None else Path(os.environ.get("SESSION_RETRO_CONFIG", cfg_dir / "config.env"))
+    env_cfg = os.environ.get("SESSION_RETRO_CONFIG", "").strip()
+    chemin_fichier = (
+        Path(fichier) if fichier is not None else (
+            Path(os.path.expanduser(env_cfg)) if env_cfg else cfg_dir / "config.env"
+        )
+    )
     valeurs = defauts_actuels()
     valeurs.update(lire_fichier_env(chemin_fichier))
     for cle in DEFAUTS:

@@ -109,10 +109,11 @@ def lire_date(valeur: Any) -> Optional[datetime]:
 
 
 def racine_copilot(valeur_config: str = "") -> Path:
-    if valeur_config:
-        return Path(os.path.expanduser(valeur_config))
-    if os.environ.get("COPILOT_HOME"):
-        return Path(os.environ["COPILOT_HOME"])
+    if valeur_config.strip():
+        return Path(os.path.expanduser(valeur_config.strip()))
+    env_home = os.environ.get("COPILOT_HOME", "").strip()
+    if env_home:
+        return Path(os.path.expanduser(env_home))
     return Path.home() / ".copilot"
 
 
@@ -183,6 +184,31 @@ def _texte(valeur: Any) -> str:
     return valeur[:LONGUEUR_TEXTE_MAX] if isinstance(valeur, str) else ""
 
 
+def _texte_contenu(valeur: Any) -> str:
+    """Extrait le texte d'un champ content (chaîne ou liste de blocs structurés)."""
+    if isinstance(valeur, str):
+        return valeur[:LONGUEUR_TEXTE_MAX]
+    if isinstance(valeur, list):
+        morceaux: List[str] = []
+        total = 0
+        for bloc in valeur:
+            if isinstance(bloc, str):
+                fragment = bloc
+            elif isinstance(bloc, dict) and bloc.get("type", "text") in ("text", "output_text", "input_text"):
+                fragment = bloc.get("text") if isinstance(bloc.get("text"), str) else ""
+            else:
+                continue
+            if not fragment:
+                continue
+            reste = LONGUEUR_TEXTE_MAX - total
+            if reste <= 0:
+                break
+            morceaux.append(fragment[:reste])
+            total += len(morceaux[-1])
+        return "\n".join(morceaux)[:LONGUEUR_TEXTE_MAX]
+    return ""
+
+
 def _id_non_vide(valeur: Any) -> Optional[str]:
     if isinstance(valeur, str):
         propre = valeur.strip()
@@ -216,9 +242,19 @@ def _origine_skill(donnees: Dict[str, Any], nom: str) -> str:
     if donnees.get("pluginName"):
         return "plugin"
     source = donnees.get("source")
-    if isinstance(source, str) and source in _SOURCE_SKILL:
-        return _SOURCE_SKILL[source]
-    return "integre" if nom in SKILLS_INTEGRES else "inconnue"
+    if isinstance(source, str):
+        cle = source.strip().lower().replace("_", "-")
+        if cle in _SOURCE_SKILL:
+            return _SOURCE_SKILL[cle]
+    return "integre" if nom.lower() in SKILLS_INTEGRES else "inconnue"
+
+
+def _declenchement_skill(donnees: Dict[str, Any]) -> str:
+    brut = donnees.get("trigger")
+    if isinstance(brut, str):
+        cle = brut.strip().lower().replace("_", "-")
+        return _DECLENCHEMENT.get(cle, "inconnu")
+    return "inconnu"
 
 
 def _nom_agent(donnees: Dict[str, Any]) -> str:
@@ -258,6 +294,13 @@ def _dossiers_projet(repertoire: str, max_niveaux: int = 8) -> List[Path]:
     courant = Path(repertoire)
     dossiers: List[Path] = []
     for _ in range(max_niveaux):
+        if maison is not None and courant == maison:
+            try:
+                if (courant / ".git").exists():
+                    dossiers.append(courant)
+            except (OSError, ValueError):
+                pass
+            break
         dossiers.append(courant)
         try:
             if (courant / ".git").exists():
@@ -267,12 +310,6 @@ def _dossiers_projet(repertoire: str, max_niveaux: int = 8) -> List[Path]:
         parent = courant.parent
         if parent == courant:
             break
-        if maison is not None and parent == maison:
-            try:
-                if not (parent / ".git").exists():
-                    break
-            except (OSError, ValueError):
-                break
         courant = parent
     return dossiers
 
@@ -298,7 +335,7 @@ def resoudre_agent(racine: Path, repertoire: Optional[str], nom: str) -> str:
                 return origine
         except (OSError, ValueError):
             continue
-    return "integre" if nom in AGENTS_INTEGRES else "inconnue"
+    return "integre" if nom.lower() in AGENTS_INTEGRES else "inconnue"
 
 
 def lire_session(session: SessionDisque, racine: Path, extraits: bool = False) -> SessionLue:
@@ -331,7 +368,11 @@ def lire_session(session: SessionDisque, racine: Path, extraits: bool = False) -
             _id_non_vide(evenement.get("agentId"))
             or _id_non_vide(evenement.get("subagentRunId"))
             or _id_non_vide(donnees.get("parentToolCallId"))
-            or (None if isinstance(type_, str) and type_.startswith("subagent.") else _id_non_vide(donnees.get("subagentRunId")))
+            or (
+                None
+                if isinstance(type_, str) and type_.startswith("subagent.")
+                else (_id_non_vide(donnees.get("agentId")) or _id_non_vide(donnees.get("subagentRunId")))
+            )
         )
         if horodatage:
             if premier_horodatage is None or horodatage < premier_horodatage:
@@ -355,11 +396,11 @@ def lire_session(session: SessionDisque, racine: Path, extraits: bool = False) -
         elif type_ == "user.message":
             ajouter(
                 "message_utilisateur",
-                texte=_texte(donnees.get("content")) if extraits else "",
+                texte=_texte_contenu(donnees.get("content")) if extraits else "",
                 automatique=bool(donnees.get("isAutopilotContinuation")),
             )
         elif type_ == "assistant.message":
-            contenu = _texte(donnees.get("content"))
+            contenu = _texte_contenu(donnees.get("content"))
             a_texte = bool(contenu.strip()) if "content" in donnees else not bool(donnees.get("toolRequests"))
             ajouter("message_assistant", texte=contenu if extraits else "", a_texte=a_texte)
         elif type_ == "skill.invoked":
@@ -369,22 +410,36 @@ def lire_session(session: SessionDisque, racine: Path, extraits: bool = False) -
                     "skill",
                     nom=nom,
                     origine=_origine_skill(donnees, nom),
-                    declenchement=_DECLENCHEMENT.get(str(donnees.get("trigger")), "inconnu"),
+                    declenchement=_declenchement_skill(donnees),
                 )
         elif type_ == "subagent.started":
-            instance = _texte(donnees.get("agentId")) or _texte(donnees.get("subagentRunId"))
+            instance = _id_non_vide(donnees.get("agentId")) or _id_non_vide(donnees.get("subagentRunId")) or ""
+            appel = (
+                _id_non_vide(donnees.get("toolCallId"))
+                or instance
+                or _id_non_vide(evenement.get("agentId"))
+                or _id_non_vide(evenement.get("subagentRunId"))
+                or ""
+            )
             ajouter(
                 "agent_debut",
                 nom=_nom_agent(donnees),
-                appel=_texte(donnees.get("toolCallId")) or instance,
+                appel=appel,
                 instance=instance,
             )
         elif type_ in ("subagent.completed", "subagent.failed"):
-            instance = _texte(donnees.get("agentId")) or _texte(donnees.get("subagentRunId"))
+            instance = _id_non_vide(donnees.get("agentId")) or _id_non_vide(donnees.get("subagentRunId")) or ""
+            appel = (
+                _id_non_vide(donnees.get("toolCallId"))
+                or instance
+                or _id_non_vide(evenement.get("agentId"))
+                or _id_non_vide(evenement.get("subagentRunId"))
+                or ""
+            )
             ajouter(
                 "agent_fin",
                 nom=_nom_agent(donnees),
-                appel=_texte(donnees.get("toolCallId")) or instance,
+                appel=appel,
                 instance=instance,
                 succes=type_ == "subagent.completed",
                 annule=bool(donnees.get("cancelled")),
@@ -415,8 +470,19 @@ def lire_session(session: SessionDisque, racine: Path, extraits: bool = False) -
             outil.agent = outil.agent or agent
             succes = donnees.get("success") if isinstance(donnees.get("success"), bool) else None
             texte_err = _texte_erreur(donnees.get("error"))
-            if succes is None and texte_err.strip():
-                succes = False
+            if succes is None:
+                if isinstance(donnees.get("isError"), bool):
+                    succes = not donnees["isError"]
+                elif isinstance(donnees.get("result"), dict) and isinstance(donnees["result"].get("isError"), bool):
+                    succes = not donnees["result"]["isError"]
+                elif texte_err.strip():
+                    succes = False
+                elif isinstance(donnees.get("status"), str):
+                    statut_outil = donnees["status"].strip().lower()
+                    if statut_outil in ("failed", "error"):
+                        succes = False
+                    elif statut_outil in ("success", "succeeded"):
+                        succes = True
             if not texte_err and succes is False:
                 texte_err = _texte_resultat_echec(donnees.get("result"))
             outil.champs.update(

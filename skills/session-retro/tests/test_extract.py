@@ -401,20 +401,57 @@ class TestExtracteur(unittest.TestCase):
         self.assertEqual(extract.nettoyer('curl -u "alice:hunter2" https://api.test'), "curl -u [secret] https://api.test")
         self.assertEqual(extract.nettoyer("curl -ualice:hunter2 https://api.test"), "curl -u[secret] https://api.test")
         self.assertEqual(extract.nettoyer("curl --user alice:hunter2 https://api.test"), "curl --user [secret] https://api.test")
+        self.assertEqual(extract.nettoyer("curl --cookie=sid=mysecret123 https://api.test"), "curl --cookie=[secret] https://api.test")
+        self.assertEqual(extract.nettoyer('curl -b "sid=mysecret123" https://api.test'), "curl -b [secret] https://api.test")
+        self.assertEqual(
+            extract.nettoyer('curl -H "X-API-Key: mykey123" https://api.test'),
+            'curl -H "X-API-Key: [secret]" https://api.test',
+        )
+        self.assertEqual(
+            extract.nettoyer("curl -H 'X-Auth-Token: mytok123' https://api.test"),
+            "curl -H 'X-Auth-Token: [secret]' https://api.test",
+        )
+        self.assertEqual(
+            extract.nettoyer('curl -H "Authorization: Api-Key mysecret123" https://api.test'),
+            'curl -H "Authorization: [secret]" https://api.test',
+        )
+        self.assertEqual(extract.nettoyer("Authorization: Api-Key mysecret123"), "Authorization: [secret]")
+        self.assertEqual(
+            extract.nettoyer('curl -H "Authorization: AWS4-HMAC-SHA256 Credential=abc/2026/s3, Signature=deadbeef" https://api.test'),
+            'curl -H "Authorization: [secret]" https://api.test',
+        )
         # Ne pas masquer les drapeaux bénins
         self.assertEqual(extract.nettoyer("session_retro --max-tokens 500"), "session_retro --max-tokens 500")
         self.assertEqual(extract.nettoyer("git push -u origin main"), "git push -u origin main")
-        # En-têtes Cookie / Set-Cookie
+        self.assertEqual(extract.nettoyer("git checkout -b ma-branche"), "git checkout -b ma-branche")
+        # En-têtes Cookie / Set-Cookie (y compris valeurs internes entre guillemets)
         self.assertEqual(
             extract.nettoyer('curl -H "Cookie: sid=abc123; csrf=xyz789" https://api.test'),
             'curl -H "Cookie: [secret]" https://api.test',
         )
         self.assertEqual(
+            extract.nettoyer("""curl -H 'Cookie: sid="abc123"; csrf=xyz' https://api.test"""),
+            "curl -H 'Cookie: [secret]' https://api.test",
+        )
+        self.assertEqual(
             extract.nettoyer("HTTP/1.1 200 OK\nSet-Cookie: session=abc123; HttpOnly\nContent-Type: text/plain"),
             "HTTP/1.1 200 OK Set-Cookie: [secret] Content-Type: text/plain",
         )
+        self.assertEqual(
+            extract.nettoyer('Set-Cookie: session="abc123"; csrf="xyz789"; HttpOnly'),
+            "Set-Cookie: [secret]",
+        )
         self.assertEqual(extract.nettoyer('{"Set-Cookie": "sid=abc123"}'), '{"Set-Cookie": [secret]}')
-        # Clés Stripe et signatures SAS
+        self.assertEqual(
+            extract.nettoyer('{"Set-Cookie": "sid=abc123", "other": 1}'),
+            '{"Set-Cookie": [secret], "other": 1}',
+        )
+        self.assertEqual(extract.nettoyer("TOKEN=[secret]realpassword"), "TOKEN=[secret]")
+        self.assertEqual(
+            extract.nettoyer("-----BEGIN PGP PRIVATE KEY BLOCK-----\nabc\n-----END PGP PRIVATE KEY BLOCK-----"),
+            "[cle_privee]",
+        )
+        # Clés Stripe, signatures SAS et paramètres d'URL sensibles
         for stripe in ("sk_live_51Abcdef1234567890", "sk_test_51Abcdef1234567890", "rk_live_51Abcdef1234567890"):
             self.assertEqual(extract.nettoyer(stripe), "[secret]", stripe)
         self.assertEqual(
@@ -424,6 +461,14 @@ class TestExtracteur(unittest.TestCase):
         self.assertEqual(
             extract.nettoyer("https://acct.blob.core.windows.net/c/f?sig=AbCdEf123"),
             "https://acct.blob.core.windows.net/c/f?sig=[secret]",
+        )
+        self.assertEqual(
+            extract.nettoyer("https://api.test/v1?api_key=mysecret123&page=2"),
+            "https://api.test/v1?api_key=[secret]&page=2",
+        )
+        self.assertEqual(
+            extract.nettoyer("https://api.test/v1?key=mysecret123&page=2"),
+            "https://api.test/v1?key=[secret]&page=2",
         )
         # Ponctuation délimitante préservée sur les chemins
         self.assertEqual(extract.nettoyer('"/home/alice"'), '"~"')
@@ -435,6 +480,10 @@ class TestExtracteur(unittest.TestCase):
         self.assertEqual(extract.nettoyer(r'"\\wsl.localhost\Ubuntu\home\alice"'), '"~"')
         self.assertEqual(extract.nettoyer(r"(\\wsl.localhost\Ubuntu\home\alice\src)"), r"(~\src)")
         self.assertEqual(extract.nettoyer("/Users/alice.smith/code, /home/bob;"), "~/code, ~;")
+        self.assertEqual(
+            extract.nettoyer(r"`/home/alice` [/home/bob] </mnt/c/Users/carol> {C:\Users\dave}"),
+            "`~` [~] <~> {~}",
+        )
 
     def test_variantes_format_copilot_et_parent_agents_et_oserror(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -529,6 +578,61 @@ class TestExtracteur(unittest.TestCase):
         with mock.patch.dict("os.environ", {"SESSION_RETRO_MODEL": " Fusion ", "SESSION_RETRO_FUSION_TIER": "Turbo"}):
             cfg = config.charger()
             self.assertTrue(any("FUSION_TIER" in a for a in cfg.avertissements))
+
+    def test_blocs_contenu_agentid_enveloppe_iserror_et_home_cwd(self):
+        from unittest import mock
+
+        with tempfile.TemporaryDirectory() as temp:
+            base = Path(temp)
+            faux_home = base / "home"
+            faux_home.mkdir()
+            (faux_home / ".claude" / "agents").mkdir(parents=True)
+            (faux_home / ".claude" / "agents" / "agent-home.md").write_text("# perso", encoding="utf-8")
+
+            with mock.patch.dict("os.environ", {"HOME": str(faux_home)}):
+                self.assertEqual(copilot_format._dossiers_projet(str(faux_home)), [])
+                self.assertEqual(copilot_format.resoudre_agent(base / "copilot", str(faux_home), "agent-home"), "inconnue")
+                self.assertEqual(copilot_format.resoudre_agent(base / "copilot", str(faux_home), "Explore"), "integre")
+                with mock.patch.dict("os.environ", {"COPILOT_HOME": "~/.copilot-alt"}):
+                    self.assertEqual(copilot_format.racine_copilot(), faux_home / ".copilot-alt")
+                (faux_home / ".git").mkdir()
+                self.assertEqual(copilot_format._dossiers_projet(str(faux_home)), [faux_home])
+
+            racine = base / "copilot-home"
+            dossier = racine / "session-state" / "s-blocs"
+            dossier.mkdir(parents=True)
+            evenements = [
+                {"type": "skill.invoked", "timestamp": "2026-11-02T10:00:00Z",
+                 "data": {"name": "PR-Stack", "trigger": "USER_INVOKED"}},
+                {"type": "tool.execution_complete", "timestamp": "2026-11-02T10:00:01Z",
+                 "data": {"toolCallId": "t0", "toolName": "bash", "status": "success"}},
+                {"type": "assistant.message", "timestamp": "2026-11-02T10:00:02Z",
+                 "data": {"content": [{"type": "text", "text": "Fait !"}]}},
+                {"type": "user.message", "timestamp": "2026-11-02T10:00:03Z",
+                 "data": {"content": [{"type": "text", "text": "Non c'est incomplet"}]}},
+                {"type": "subagent.started", "agentId": "env-1", "timestamp": "2026-11-02T10:00:04Z",
+                 "data": {"agentName": "Explore"}},
+                {"type": "tool.execution_complete", "timestamp": "2026-11-02T10:00:05Z",
+                 "data": {"toolCallId": "t1", "toolName": "grep", "agentId": "env-1", "isError": True,
+                          "error": "sh: 1: rg: not found"}},
+                {"type": "tool.execution_complete", "timestamp": "2026-11-02T10:00:06Z",
+                 "data": {"toolCallId": "t2", "toolName": "bash", "agentId": "env-1", "status": "failed"}},
+                {"type": "subagent.completed", "agentId": "env-1", "timestamp": "2026-11-02T10:00:07Z",
+                 "data": {"agentName": "Explore"}},
+                {"type": "session.shutdown", "timestamp": "2026-11-02T10:00:08Z", "data": {"shutdownType": "routine"}},
+            ]
+            (dossier / "events.jsonl").write_text("\n".join(map(json.dumps, evenements)), encoding="utf-8")
+            lue = lire("s-blocs", racine, extraits=True)
+            ext = extract.extraire(lue, extraits=True)
+            skill, agent = ext.cibles
+            self.assertEqual((skill.origine, skill.declenchement), ("integre", "utilisateur"))
+            self.assertEqual(skill.signaux.get("reponses_finales"), 1)
+            self.assertTrue(any(e["e"] == "reaction_utilisateur" and "incomplet" in e.get("extrait", "") for e in skill.chronologie))
+            self.assertEqual(agent.origine, "integre")
+            self.assertEqual((agent.compteurs["appels_outils"], agent.compteurs["echecs_outils"]), (2, 2))
+            self.assertEqual(agent.signaux.get("agents_termines"), 1)
+            self.assertEqual(agent.signaux.get("commande_introuvable"), 1)
+            self.assertEqual(ext.resume_session["faits_sans_agent_identifie"], 0)
 
 
 if __name__ == "__main__":
