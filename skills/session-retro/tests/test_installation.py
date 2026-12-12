@@ -293,3 +293,9 @@ class TestPlanification(unittest.TestCase):
                 )
                 self.assertTrue((home / "temoin.txt").exists(), dangereux)
                 self.assertIn("chemin non purgé par sécurité", res.stderr, dangereux)
+
+    def test_script_windows_ascii_pur_et_crlf(self):
+        brut = (DOSSIER_SKILL / "windows/register-task.ps1").read_bytes()
+        self.assertTrue(all(octet < 128 for octet in brut), "register-task.ps1 doit rester en ASCII pur")
+        self.assertGreater(brut.count(b"\r\n"), 0)
+        self.assertEqual(brut.count(b"\n"), brut.count(b"\r\n"), "register-task.ps1 doit utiliser CRLF")

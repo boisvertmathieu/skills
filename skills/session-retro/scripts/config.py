@@ -35,6 +35,12 @@ def est_endpoint_fictif(url: str) -> bool:
     return "example.invalid" in url.lower()
 
 
+def normaliser_modele(valeur: str) -> str:
+    """Normalise « fusion » en minuscules tout en préservant la casse des autres modèles."""
+    propre = valeur.strip()
+    return "fusion" if propre.lower() == "fusion" else propre
+
+
 def _xdg(variable: str, defaut: str) -> Path:
     valeur = os.environ.get(variable, "").strip()
     return Path(os.path.expanduser(valeur)) if valeur else Path.home() / defaut
@@ -186,7 +192,7 @@ class Config:
 
     @property
     def modele(self) -> str:
-        return self.texte("SESSION_RETRO_MODEL").strip().lower()
+        return normaliser_modele(self.texte("SESSION_RETRO_MODEL"))
 
     @property
     def niveau_fusion(self) -> str:
@@ -247,7 +253,7 @@ def charger(fichier: Optional[Path] = None) -> Config:
     for cle in DEFAUTS:
         if cle in os.environ:
             valeurs[cle] = os.environ[cle]
-    valeurs["SESSION_RETRO_MODEL"] = valeurs["SESSION_RETRO_MODEL"].strip().lower()
+    valeurs["SESSION_RETRO_MODEL"] = normaliser_modele(valeurs["SESSION_RETRO_MODEL"])
     valeurs["SESSION_RETRO_FUSION_TIER"] = valeurs["SESSION_RETRO_FUSION_TIER"].strip().lower()
     config = Config(valeurs, dossier_configuration=chemin_fichier.parent)
     if config.extraits:

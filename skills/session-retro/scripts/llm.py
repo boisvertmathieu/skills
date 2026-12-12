@@ -306,7 +306,7 @@ def appeler_copilot(
     fichier_usage = dossier_travail / f"{identifiant}.usage.json"
     env = {**_environnement(extra_path), "COPILOT_HOME": str(racine)}
     commande, env = _resoudre_binaire(binaire, env)
-    modele_norm = modele.strip().lower()
+    modele_norm = copilot_format.normaliser_modele(modele)
     niveau_norm = niveau_fusion.strip().lower()
     options_fusion = ("--fusion-tier", "--effort") if (modele_norm == "fusion" and niveau_norm) else ("--fusion-tier",)
     try:

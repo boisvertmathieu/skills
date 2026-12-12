@@ -579,6 +579,53 @@ class TestExtracteur(unittest.TestCase):
             cfg = config.charger()
             self.assertTrue(any("FUSION_TIER" in a for a in cfg.avertissements))
 
+    def test_casse_modele_personnalise_preservee_hors_fusion(self):
+        import config
+        from unittest import mock
+
+        for brut, attendu in (
+            ("Fusion", "fusion"),
+            (" FUSION ", "fusion"),
+            ("fusion", "fusion"),
+            (" MyCustom-Model ", "MyCustom-Model"),
+            ("Claude-Sonnet-4.5", "Claude-Sonnet-4.5"),
+            ("   ", ""),
+        ):
+            self.assertEqual(config.normaliser_modele(brut), attendu, brut)
+            self.assertEqual(copilot_format.normaliser_modele(brut), attendu, brut)
+
+        self.assertEqual(config.Config({"SESSION_RETRO_MODEL": " MyCustom-Model "}).modele, "MyCustom-Model")
+        self.assertEqual(config.Config({"SESSION_RETRO_MODEL": " FUSION "}).modele, "fusion")
+
+        with mock.patch.dict("os.environ", {
+            "SESSION_RETRO_MODEL": " MyCustom-Model ",
+            "SESSION_RETRO_FUSION_TIER": " Turbo ",
+        }):
+            cfg = config.charger()
+            self.assertEqual(cfg.modele, "MyCustom-Model")
+            self.assertEqual(cfg.texte("SESSION_RETRO_MODEL"), "MyCustom-Model")
+            self.assertEqual(cfg.niveau_fusion, "turbo")
+            self.assertFalse(any("FUSION_TIER" in a for a in cfg.avertissements))
+
+        args_custom = copilot_format.arguments_analyse(
+            FIXTURES, " MyCustom-Model ", " High ", "id", Path("/tmp/x"), Path("/tmp/u.json")
+        )
+        self.assertEqual(args_custom[args_custom.index("--model") + 1], "MyCustom-Model")
+        self.assertNotIn("--fusion-tier", args_custom)
+        self.assertNotIn("--effort", args_custom)
+
+        args_fusion = copilot_format.arguments_analyse(
+            FIXTURES, " FUSION ", " MAX ", "id", Path("/tmp/x"), Path("/tmp/u.json")
+        )
+        self.assertEqual(args_fusion[args_fusion.index("--model") + 1], "fusion")
+        self.assertEqual(args_fusion[args_fusion.index("--fusion-tier") + 1], "max")
+
+        args_vide = copilot_format.arguments_analyse(
+            FIXTURES, "   ", " High ", "id", Path("/tmp/x"), Path("/tmp/u.json")
+        )
+        self.assertNotIn("--model", args_vide)
+        self.assertNotIn("--fusion-tier", args_vide)
+
     def test_blocs_contenu_agentid_enveloppe_iserror_et_home_cwd(self):
         from unittest import mock
 

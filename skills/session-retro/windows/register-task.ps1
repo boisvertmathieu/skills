@@ -13,9 +13,22 @@ $ErrorActionPreference = "Stop"
 
 if ($Supprimer) {
   # Une enumeration reussie sans correspondance confirme aussi une suppression anterieure.
+  # Un dossier '\' sans tache leve ObjectNotFound (CmdletizationQuery_NotFound*) ;
+  # toute autre erreur (acces refuse, commande ou service indisponible) doit echouer.
   function Test-TacheRetro {
-    $taches = Get-ScheduledTask -TaskPath '\' -ErrorAction Stop
-    return $Nom -in $taches.TaskName
+    try {
+      $taches = @(Get-ScheduledTask -TaskPath '\' -ErrorAction Stop)
+      return $Nom -in $taches.TaskName
+    } catch {
+      if (
+        $_.CategoryInfo.Category -eq [System.Management.Automation.ErrorCategory]::ObjectNotFound -and
+        $_.Exception -isnot [System.Management.Automation.CommandNotFoundException] -and
+        $_.FullyQualifiedErrorId -like 'CmdletizationQuery_NotFound*'
+      ) {
+        return $false
+      }
+      throw
+    }
   }
   if (Test-TacheRetro) {
     Unregister-ScheduledTask -TaskPath '\' -TaskName $Nom -Confirm:$false -ErrorAction Stop

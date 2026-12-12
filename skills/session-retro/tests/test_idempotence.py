@@ -659,6 +659,50 @@ class TestCopilotEnEchec(TestAvecEnvironnement):
         nvm_dossiers = [d.parent.name for d in dossiers if ".nvm" in d.parts]
         self.assertEqual(nvm_dossiers, ["v22.10.0", "v22.2.0", "v18.20.0", "v9.0.0"])
 
+    def test_modele_personnalise_conserve_casse_dans_cli_status_et_rapport(self):
+        compteur = self.temp / "appels_custom.txt"
+        binaire = self.temp / "copilot-custom-case"
+        binaire.write_text(
+            "#!/usr/bin/env python3\n"
+            "import json, os, sys\n"
+            "args = sys.argv[1:]\n"
+            f"with open({str(compteur)!r}, 'a', encoding='utf-8') as f:\n"
+            "    f.write(args[args.index('--model') + 1] + '\\n')\n"
+            "assert args[args.index('--model') + 1] == 'MyCustom-Model', args\n"
+            "assert '--fusion-tier' not in args and '--effort' not in args, args\n"
+            "if os.environ.get('TEST_FORCE_ERR') == '1':\n"
+            "    print(\"unknown option '--fusion-tier'\", file=sys.stderr)\n"
+            "    sys.exit(1)\n"
+            "print(json.dumps({'version': '1.0', 'findings': []}))\n",
+            encoding="utf-8",
+        )
+        binaire.chmod(0o700)
+        with mock.patch.dict(os.environ, {
+            "SESSION_RETRO_COPILOT_BIN": str(binaire),
+            "SESSION_RETRO_MODEL": " MyCustom-Model ",
+            "SESSION_RETRO_FUSION_TIER": " HIGH ",
+        }):
+            dry = self.lancer("--dry-run", "--session", SESSION_A)
+            statut = self.lancer("--status")
+            rapport = self.lancer("--rapport", "--session", SESSION_A)
+        self.assertEqual(dry["code"], 0, dry["stderr"])
+        self.assertEqual(rapport["code"], 0, rapport["stderr"])
+        self.assertIn("Modèle : MyCustom-Model\n", statut["stdout"])
+        self.assertIn("`MyCustom-Model`", rapport["stdout"])
+        self.assertEqual(compteur.read_text(encoding="utf-8").splitlines(), ["MyCustom-Model", "MyCustom-Model"])
+
+        # Hors fusion, aucun repli --effort ne doit être tenté en cas d'erreur CLI.
+        compteur.unlink()
+        with mock.patch.dict(os.environ, {
+            "SESSION_RETRO_COPILOT_BIN": str(binaire),
+            "SESSION_RETRO_MODEL": "MyCustom-Model",
+            "SESSION_RETRO_FUSION_TIER": "high",
+            "TEST_FORCE_ERR": "1",
+        }):
+            echec = self.lancer("--dry-run", "--session", SESSION_A)
+        self.assertEqual(echec["code"], 1)
+        self.assertEqual(compteur.read_text(encoding="utf-8").splitlines(), ["MyCustom-Model"])
+
 
 class TestSansCle(TestAvecEnvironnement):
     def test_cle_absente(self):

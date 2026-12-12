@@ -538,6 +538,12 @@ def serveurs_mcp(racine: Path) -> List[str]:
     return sorted(str(n) for n in serveurs) if isinstance(serveurs, dict) else []
 
 
+def normaliser_modele(modele: str) -> str:
+    """Normalise « fusion » en minuscules tout en préservant la casse des autres modèles."""
+    propre = modele.strip()
+    return "fusion" if propre.lower() == "fusion" else propre
+
+
 def arguments_analyse(
     racine: Path,
     modele: str,
@@ -567,7 +573,7 @@ def arguments_analyse(
         "--sync-session=off",
         "--usage-output-file", str(fichier_usage),
     ]
-    modele_norm = modele.strip().lower()
+    modele_norm = normaliser_modele(modele)
     niveau_norm = niveau_fusion.strip().lower()
     if modele_norm:
         arguments += ["--model", modele_norm]
