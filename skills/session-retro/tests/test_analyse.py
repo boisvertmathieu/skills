@@ -62,6 +62,30 @@ class TestAttribution(unittest.TestCase):
         self.assertEqual(b.compteurs["erreurs"], 0)
         self.assertEqual(b.signaux, {"agents_annules": 1})
 
+    def test_annulation_ou_interruption_non_attribuee_ne_prouve_pas_une_action_humaine(self):
+        constat = {"type": "interruption_utilisateur", "suggestions": ["DECOUPER_LA_TACHE"]}
+        for faits, attendu in (([], False), ([fait("interruption", agent="a")], False),
+                               ([fait("interruption", agent="a", utilisateur=True)], True)):
+            cible, = extraire(fait("agent_debut", nom="a", appel="a"), *faits,
+                              fait("agent_fin", appel="a", annule=True)).digest()["cibles"]
+            self.assertEqual(llm.constat_etaye(constat, cible), attendu)
+
+    def test_indices_minimaux_cout_gain_et_issue(self):
+        def accepte(type_, *faits, categorie="bon_coup", **compteurs):
+            cible, = extraire(fait("skill", nom="a"), *faits).digest()["cibles"]
+            cible["compteurs"].update(compteurs)
+            return llm.constat_etaye({"type": type_, "categorie": categorie, "suggestions": []}, cible)
+
+        ok = fait("outil", nom="o", succes=True)
+        reponse = fait("message_assistant")
+        for type_ in ("gain_efficacite", "reussite_directe", "autre"):
+            self.assertFalse(accepte(type_))
+            self.assertFalse(accepte(type_, ok))
+            self.assertTrue(accepte(type_, ok, ok, reponse, duree_s=4))
+        self.assertFalse(accepte("autre", categorie="erreur"))
+        self.assertFalse(accepte("cout_excessif", categorie="erreur", duree_s=7200))
+        self.assertTrue(accepte("cout_excessif", categorie="erreur", tokens=50000))
+
     def test_echecs_centraux_et_reprise_restent_visibles(self):
         ok = fait("outil", nom="outil-prive", succes=True)
         echec = fait("outil", nom="outil-prive", succes=False, texte="secret: command not found")
@@ -101,7 +125,8 @@ class TestLots(TestAvecEnvironnement):
         evenements = []
         for i in range(23):
             evenements.extend([{"type": "skill.invoked", "data": {"name": f"prive-{i}"}},
-                               {"type": "tool.execution_complete", "data": {"success": True}}])
+                               {"type": "tool.execution_complete", "data": {"success": True}},
+                               {"type": "assistant.message", "data": {}}])
         journal.write_text("\n".join(json.dumps(e) for e in evenements), encoding="utf-8")
 
     def test_toutes_les_cibles_une_seule_fois(self):
@@ -147,7 +172,7 @@ class TestLots(TestAvecEnvironnement):
         self.assertFalse(list((self.etat / "file").glob("*.json")))
 
     def test_taille_en_octets_du_prompt_reel(self):
-        with mock.patch.dict(os.environ, {"SESSION_RETRO_EXCERPTS": "1"}):
+        with mock.patch.dict(os.environ, {"SESSION_RETRO_EXCERPTS": "copilot"}):
             digest = json.loads(self.lancer("--digest", SESSION_A)["stdout"])["digest"]
         consignes = llm.consignes_classification()
         budget = llm.octets_disponibles(consignes)

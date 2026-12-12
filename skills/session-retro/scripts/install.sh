@@ -171,7 +171,12 @@ retirer_systemd() {
   rm -f "${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/session-retro."{service,timer}
 }
 
-if [ "$PLANIFICATEUR" = "auto" ]; then
+# Seul le choix explicite « aucun » demande de retirer une planification antérieure.
+# Un échec de détection automatique (p. ex. hors session systemd) ne le demande pas.
+if [ "$PLANIFICATEUR" = "aucun" ] && [ -f "$CONFIG_DIR/planificateur" ]; then
+  retirer_systemd
+  retirer_windows
+elif [ "$PLANIFICATEUR" = "auto" ]; then
   if systemd_utilisable; then PLANIFICATEUR="systemd"
   elif windows_utilisable; then PLANIFICATEUR="windows"
   else PLANIFICATEUR="aucun"; fi

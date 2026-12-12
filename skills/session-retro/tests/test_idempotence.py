@@ -77,6 +77,46 @@ class TestIdempotence(TestAvecEnvironnement):
         self.lancer()
         self.assertEqual(nb_logs(self.collecteur), 4)
 
+    def test_plafond_de_file_apres_envoi_et_non_avant(self):
+        with mock.patch.dict(os.environ, SESSION_RETRO_QUEUE_MAX_FILES="1"):
+            self.lancer()
+        self.assertEqual(nb_logs(self.collecteur), 4)
+        self.assertEqual(self.etat_json()["derniere_execution"]["bilan"]["lots_purges"], 0)
+
+    def test_plafond_hors_ligne_et_expiration_visibles(self):
+        with mock.patch.dict(os.environ, SESSION_RETRO_QUEUE_MAX_FILES="1", SESSION_RETRO_OTLP_ENDPOINT=port_ferme()):
+            resultat = self.lancer()
+        self.assertIn("plafond de fichiers", resultat["stderr"])
+        self.assertEqual(self.etat_json()["derniere_execution"]["bilan"]["lots_purges"], 1)
+        fichier, = (self.etat / "file").glob("*.json")
+        os.utime(fichier, (1, 1))
+        with mock.patch.dict(os.environ, SESSION_RETRO_QUEUE_MAX_FILES="-1"):
+            self.assertEqual(self.lancer()["code"], 2)
+        self.assertTrue(fichier.exists())
+        self.assertIn("expiration", self.lancer()["stderr"])
+        self.assertEqual(self.etat_json()["derniere_execution"]["bilan"]["lots_purges"], 1)
+        self.assertFalse(fichier.exists())
+        self.assertFalse(self.collecteur.requetes)
+
+    def test_session_inconnue_ne_vide_pas_la_file(self):
+        with mock.patch.dict(os.environ, SESSION_RETRO_OTLP_ENDPOINT="https://otlp.example.invalid"):
+            self.lancer("--session", SESSION_A)
+        for identifiant in ("introuvable", ""):
+            resultat = self.lancer("--session", identifiant)
+            self.assertEqual(resultat["code"], 1)
+            self.assertIn("introuvable", resultat["stderr"])
+        self.assertFalse(self.collecteur.requetes)
+        self.assertEqual(len(self.appels_copilot()), 1)
+
+    def test_reanalyse_forcee_rejetee_preserve_le_succes(self):
+        self.lancer()
+        avant = self.etat_json()["sessions"][SESSION_A]
+        with mock.patch.dict(os.environ, FAKE_COPILOT_MODE="prose"):
+            self.lancer("--session", SESSION_A)
+        self.assertEqual(self.etat_json()["sessions"][SESSION_A], avant)
+        self.lancer()
+        self.assertEqual(len(self.appels_copilot()), 3)
+
     def test_erreur_serveur_temporaire_reprise(self):
         self.collecteur.codes = [503, 503]
         resultat = self.lancer()
@@ -201,6 +241,7 @@ class TestEchecs(TestAvecEnvironnement):
             self.assertEqual(etat["sessions"][SESSION_A], {**etat["sessions"][SESSION_A], "statut": "echec", "tentatives": 1})
             self.lancer()
             self.assertEqual(self.etat_json()["sessions"][SESSION_A]["statut"], "abandonnee")
+            self.assertEqual(self.etat_json()["derniere_execution"]["bilan"]["sessions_abandonnees"], 2)
             appels = len(self.appels_copilot())
             self.lancer()
             self.assertEqual(len(self.appels_copilot()), appels)
@@ -210,11 +251,26 @@ class TestEchecs(TestAvecEnvironnement):
 class TestCopilotEnEchec(TestAvecEnvironnement):
     mode_copilot = "echec"
 
-    def test_code_de_sortie_non_nul(self):
-        resultat = self.lancer()
-        self.assertEqual(resultat["code"], 0)
-        self.assertIn("code 1", resultat["stderr"])
-        self.assertEqual(self.etat_json()["sessions"][SESSION_A]["statut"], "echec")
+    def test_panne_globale_puis_reprise_sans_abandon(self):
+        for i in range(3):
+            resultat = self.lancer()
+            self.assertEqual(resultat["code"], 1)
+            self.assertIn("code 1", resultat["stderr"])
+            self.assertEqual(len(self.appels_copilot()), i + 1)
+            self.assertEqual(self.etat_json()["derniere_execution"]["bilan"]["erreurs_copilot"], 1)
+            self.assertNotIn(SESSION_A, self.etat_json()["sessions"])
+            self.assertNotIn(SESSION_C, self.etat_json()["sessions"])
+        with mock.patch.dict(os.environ, FAKE_COPILOT_MODE="valide"):
+            self.assertEqual(self.lancer()["code"], 0)
+        self.assertEqual(self.etat_json()["derniere_execution"]["bilan"]["sessions_analysees"], 2)
+
+    def test_binaire_absent_ne_consomme_pas_de_tentative(self):
+        with mock.patch.dict(os.environ, SESSION_RETRO_COPILOT_BIN=str(self.temp / "absent")):
+            resultat = self.lancer("--session", SESSION_A)
+        self.assertEqual(resultat["code"], 1)
+        self.assertIn("introuvable", resultat["stderr"])
+        self.assertNotIn(SESSION_A, self.etat_json()["sessions"])
+        self.assertEqual(self.etat_json()["derniere_execution"]["bilan"]["sessions_reportees"], 1)
 
 
 class TestSansCle(TestAvecEnvironnement):

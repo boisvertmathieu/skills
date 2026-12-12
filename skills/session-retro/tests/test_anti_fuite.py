@@ -169,8 +169,25 @@ class TestAntiFuite(TestAvecEnvironnement):
             self.assertNotIn(texte, resume)
         self.assertIn("commande_introuvable", resume)
 
+    def test_ancien_defaut_ne_vaut_pas_consentement(self):
+        fichier = self.config / "config.env"
+        fichier.write_text("SESSION_RETRO_EXCERPTS=1\n", encoding="utf-8")
+        with mock.patch.dict(os.environ):
+            del os.environ["SESSION_RETRO_EXCERPTS"]
+            statut = self.lancer("--status")
+            self.assertIn("Extraits transmis à Copilot : non", statut["stdout"])
+            self.assertIn("extraits désactivés", statut["stderr"])
+            with mock.patch.object(llm, "appeler_copilot", wraps=llm.appeler_copilot) as appel:
+                self.lancer("--dry-run", "--session", SESSION_A)
+            self.assertNotIn("pytest-gen", appel.call_args.args[0])
+            fichier.write_text("SESSION_RETRO_EXCERPTS=copilot\n", encoding="utf-8")
+            self.assertTrue(config.charger().extraits)
+            for valeur in ("0", "1", "yes"):
+                os.environ["SESSION_RETRO_EXCERPTS"] = valeur
+                self.assertFalse(config.charger().extraits)
+
     def test_extraits_autorises_vers_copilot_jamais_vers_otlp(self):
-        with mock.patch.dict(os.environ, {"SESSION_RETRO_EXCERPTS": "1"}):
+        with mock.patch.dict(os.environ, {"SESSION_RETRO_EXCERPTS": "copilot"}):
             self.assertIn("pytest-gen", self.lancer("--digest", SESSION_A)["stdout"])
             _, brut = self.charge_simulee()
         for texte in INTERDITS + ["commande_introuvable", "signaux", "chronologie", "sha256"]:

@@ -65,22 +65,33 @@ def constat_etaye(finding: Dict[str, Any], cible: Dict[str, Any]) -> bool:
     if type_ == "blocage_permission":
         return compteurs["refus_permission"] > 0
     if type_ == "interruption_utilisateur":
-        return compteurs["interruptions"] > 0
+        return signaux.get("interruptions_utilisateur", 0) > 0
     if type_ == "echec_execution":
         return compteurs["echecs_outils"] + compteurs["erreurs"] > 0
     if type_ == "bonne_delegation":
         return cible["type"] == "agent" and signaux.get("agents_termines", 0) > 0
-    if type_ == "reussite_directe":
-        obstacles = ("echecs_outils", "erreurs", "interruptions", "refus_permission")
-        return (not any(compteurs[k] for k in obstacles)
-                and not signaux.get("agents_sans_fin") and not signaux.get("outils_indetermines")
-                and any(e["e"] in ("outil_ok", "agent_fin", "reponse_finale") for e in cible["chronologie"]))
-    if type_ in ("resultat_incorrect", "consigne_ignoree", "declenchement_inapproprie"):
-        return any(e["e"] in ("message_utilisateur", "reaction_utilisateur") and e.get("extrait")
-                   for e in cible["chronologie"])
     if type_ == "boucle_ou_repetition":
         return signaux.get("serie_echecs_max", 0) >= 2 or compteurs["invocations"] >= 2
-    return True
+    if type_ == "cout_excessif":
+        return compteurs["tokens"] > 0 or (compteurs["appels_outils"] >= 2 and compteurs["duree_s"] > 0)
+
+    avis = any(e["e"] in ("message_utilisateur", "reaction_utilisateur") and e.get("extrait")
+               for e in cible["chronologie"])
+    if type_ in ("resultat_incorrect", "consigne_ignoree", "declenchement_inapproprie"):
+        return avis
+    evenements = {e["e"] for e in cible["chronologie"]}
+    issue = bool(signaux.get("agents_termines")) or ("reponse_finale" in evenements and ("outil_ok" in evenements or avis))
+    obstacles = ("echecs_outils", "erreurs", "interruptions", "refus_permission")
+    if type_ == "reussite_directe":
+        return (issue and not any(compteurs[k] for k in obstacles)
+                and not signaux.get("agents_sans_fin") and not signaux.get("outils_indetermines"))
+    if type_ == "gain_efficacite":
+        return issue and compteurs["appels_outils"] >= 2 and compteurs["duree_s"] > 0
+    if type_ == "autre":
+        if finding["categorie"] == "bon_coup":
+            return issue
+        return avis or any(compteurs[k] for k in obstacles)
+    return False
 
 
 def lire_reponse(texte: str, schema: Dict[str, Any], refs: Set[str]) -> Tuple[Optional[Dict[str, Any]], List[str]]:
@@ -171,10 +182,7 @@ def appeler_copilot(
 
 def analyser(prompt: str, refs: Set[str], schema: Dict[str, Any], identifiant: str, **options: Any) -> ResultatAnalyse:
     resultat = ResultatAnalyse(identifiant)
-    try:
-        stdout, resultat.tokens, _ = appeler_copilot(prompt, identifiant=identifiant, **options)
-    except ErreurAnalyse as exc:
-        resultat.erreurs = [str(exc)]
-        return resultat
+    # Laisser remonter les pannes du CLI : seule une réponse reçue peut être rejetée.
+    stdout, resultat.tokens, _ = appeler_copilot(prompt, identifiant=identifiant, **options)
     resultat.sortie, resultat.erreurs = lire_reponse(stdout, schema, refs)
     return resultat

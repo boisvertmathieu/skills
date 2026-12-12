@@ -38,8 +38,9 @@ import copilot_format  # noqa: E402
 import extract  # noqa: E402
 import llm  # noqa: E402
 import otlp  # noqa: E402
+from modele import SessionDisque  # noqa: E402
 from pseudo import ErreurCle, Pseudonymiseur, identifiant_dev, lire_cle  # noqa: E402
-from state import Etat, iso, maintenant  # noqa: E402
+from state import STATUTS_FINAUX, Etat, iso, maintenant  # noqa: E402
 from validate import MOTIF_NOM, charger_schema, schema_avec_noms, valider  # noqa: E402
 
 CODE_OK, CODE_ERREUR, CODE_CONFIG, CODE_FUITE = 0, 1, 2, 3
@@ -95,14 +96,15 @@ class Execution:
         self.bilan: Dict[str, int] = {
             "sessions_lues": 0, "sessions_analysees": 0, "sessions_sans_cible": 0, "sessions_en_echec": 0,
             "sessions_en_cours": 0, "sessions_reportees": 0, "cibles_analysees": 0, "appels_modele": 0,
+            "sessions_abandonnees": 0, "erreurs_copilot": 0, "lots_purges": 0,
             "findings": 0, "tokens": 0, "exportes": 0, "lots_rejetes": 0,
         }
         self.findings_dry_run: List[Dict[str, Any]] = []
 
     # --- sélection
-    def candidates(self, forcer: Optional[str] = None) -> List[Any]:
+    def candidates(self, forcer: Optional[str] = None) -> List[SessionDisque]:
         sessions = copilot_format.lister_sessions(self.racine)
-        if forcer:
+        if forcer is not None:
             return [s for s in sessions if s.identifiant == forcer]
         limite = maintenant() - timedelta(days=self.cfg.entier("SESSION_RETRO_LOOKBACK_DAYS"))
         max_tentatives = self.cfg.entier("SESSION_RETRO_MAX_TENTATIVES_ANALYSE")
@@ -202,10 +204,10 @@ class Execution:
                 findings.append(finding)
         return findings, []
 
-    def analyser(self, forcer: Optional[str] = None) -> None:
+    def analyser(self, candidates: List[SessionDisque], forcer: bool) -> None:
         consignes = llm.consignes_classification()
         analysees = 0
-        for disque in self.candidates(forcer):
+        for disque in candidates:
             if analysees >= self.max_sessions:
                 break
             lue = copilot_format.lire_session(disque, self.racine, self.cfg.extraits)
@@ -225,6 +227,13 @@ class Execution:
             avant = self.bilan["appels_modele"]
             try:
                 findings, erreurs = self.classer(extraction, consignes)
+            except llm.ErreurAnalyse as exc:
+                # Une panne du CLI peut toucher toutes les sessions. Ne pas épuiser
+                # leurs tentatives ni répéter un appel voué à l'échec pour chacune.
+                self.bilan["erreurs_copilot"] += 1
+                self.bilan["sessions_reportees"] += 1
+                journal(f"classification suspendue : {exc}. Session reportée, aucune tentative décomptée.")
+                break
             except extract.BudgetInsuffisant as exc:
                 self.bilan["sessions_reportees"] += 1
                 journal(f"session reportée : {exc}.")
@@ -237,8 +246,11 @@ class Execution:
             if erreurs:
                 self.bilan["sessions_en_echec"] += 1
                 journal(f"session rejetée ({len(erreurs)} erreur(s)) : {erreurs[0]}")
-                if not self.dry_run:
-                    self.etat.marquer_echec(lue.identifiant, self.cfg.entier("SESSION_RETRO_MAX_TENTATIVES_ANALYSE"))
+                precedent = self.etat.statut(lue.identifiant) or {}
+                if not self.dry_run and precedent.get("statut") not in STATUTS_FINAUX:
+                    statut = self.etat.marquer_echec(lue.identifiant, self.cfg.entier("SESSION_RETRO_MAX_TENTATIVES_ANALYSE"))
+                    if statut == "abandonnee":
+                        self.bilan["sessions_abandonnees"] += 1
                     self.etat.sauvegarder()
                 continue
             self.bilan["sessions_analysees"] += 1
@@ -253,8 +265,13 @@ class Execution:
             self.etat.sauvegarder()
 
     # --- export
+    def noter_purge(self, nombre: int, motif: str) -> None:
+        if nombre:
+            self.bilan["lots_purges"] += nombre
+            journal(f"file : {nombre} lot(s) non exporté(s) supprimé(s) ({motif}).")
+
     def vider_file(self) -> Optional[otlp.ResultatEnvoi]:
-        self.file.purger(self.cfg.entier("SESSION_RETRO_QUEUE_MAX_FILES"), self.cfg.entier("SESSION_RETRO_QUEUE_MAX_DAYS"))
+        self.noter_purge(self.file.purger_expires(self.cfg.entier("SESSION_RETRO_QUEUE_MAX_DAYS")), "expiration")
         if "example.invalid" in self.cfg.texte("SESSION_RETRO_OTLP_ENDPOINT"):
             return None
         dernier = None
@@ -370,7 +387,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         configuration.avertir(cfg)
         return afficher_statut(cfg)
 
-    if args.digest:
+    if args.digest is not None:
         racine = copilot_format.racine_copilot(cfg.texte("SESSION_RETRO_COPILOT_HOME"))
         sessions = [s for s in copilot_format.lister_sessions(racine) if s.identifiant == args.digest]
         if not sessions:
@@ -403,10 +420,21 @@ def main(argv: Optional[List[str]] = None) -> int:
             return CODE_CONFIG
         configuration.avertir(cfg)
 
+        candidates = execution.candidates(args.session)
+        if args.session is not None and not candidates:
+            journal("session introuvable")
+            return CODE_ERREUR
+        max_fichiers = cfg.entier("SESSION_RETRO_QUEUE_MAX_FILES")
+        if not args.dry_run and (max_fichiers < 1 or cfg.entier("SESSION_RETRO_QUEUE_MAX_DAYS") < 1):
+            journal("les plafonds de rétention de la file doivent être strictement positifs.")
+            return CODE_CONFIG
+
         resultat = None if args.dry_run else execution.vider_file()
-        execution.analyser(args.session)
-        if not args.dry_run and not (resultat and resultat.reprendre):
-            resultat = execution.vider_file() or resultat
+        execution.analyser(candidates, args.session is not None)
+        if not args.dry_run:
+            if not (resultat and resultat.reprendre):
+                resultat = execution.vider_file() or resultat
+            execution.noter_purge(execution.file.limiter(max_fichiers), "plafond de fichiers")
 
         if args.dry_run:
             charge = otlp.charge_logs(execution.findings_dry_run, cfg.texte("SESSION_RETRO_SERVICE_NAME"), configuration.VERSION)
@@ -422,7 +450,7 @@ def main(argv: Optional[List[str]] = None) -> int:
             "bilan : " + ", ".join(f"{k} {v}" for k, v in execution.bilan.items())
             + (f" ; export : {otlp.resultat_texte(resultat)}" if not args.dry_run else " ; simulation, aucun envoi OTLP")
         )
-    return CODE_OK
+    return CODE_ERREUR if execution.bilan["erreurs_copilot"] else CODE_OK
 
 
 if __name__ == "__main__":

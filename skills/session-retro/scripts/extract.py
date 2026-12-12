@@ -146,6 +146,19 @@ def _occurrences(session: SessionLue) -> Tuple[List[_Occurrence], int]:
             skills.pop(contexte).fin = fin
 
     for fait in session.faits:
+        if fait.genre == "fin":
+            # Une reprise ne doit pas hériter des cibles ni des réactions en attente.
+            for occ in agents.values():
+                occ.fin = fait
+            for occ in skills.values():
+                occ.fin = fait
+            agents.clear()
+            skills.clear()
+            instances.clear()
+            libres.clear()
+            ambigus.clear()
+            termines.clear()
+            continue
         if fait.genre in ("agent_selection", "agent_deselection"):
             fermer_skill("", fait)
             if "" in agents:
@@ -233,6 +246,7 @@ def _mesurer(occ: _Occurrence, debut: Optional[datetime], outils: Dict[str, str]
     noter(occ.debut, f"{cible.type}_debut")
     appels = tokens = serie = 0
     dernier_echec = None
+    fin_dernier_echec = 0
     reponse = next((f for f in reversed(occ.faits) if f.genre == "message_assistant"), None)
     for fait in occ.faits:
         if fait.genre == "outil":
@@ -240,10 +254,14 @@ def _mesurer(occ: _Occurrence, debut: Optional[datetime], outils: Dict[str, str]
             nom = fait.get("nom")
             outil = outils.setdefault(nom, f"o{len(outils) + 1}") if nom else None
             details = {"outil": outil} if outil else {}
+            if dernier_echec and fait.get("rang_debut", fin_dernier_echec) < fin_dernier_echec:
+                # Lancé avant de connaître le résultat précédent : ce n'est pas une reprise.
+                serie, dernier_echec = 0, None
             if fait.get("succes") is False:
                 compteurs["echecs_outils"] += 1
                 serie = serie + 1 if outil and outil == dernier_echec else 1
                 dernier_echec = outil
+                fin_dernier_echec = fait.get("rang_fin", 0)
                 signaux["serie_echecs_max"] = max(serie, signaux.get("serie_echecs_max", 0))
                 noter(fait, "outil_echec", True, **details)
             else:
@@ -260,6 +278,8 @@ def _mesurer(occ: _Occurrence, debut: Optional[datetime], outils: Dict[str, str]
             noter(fait, "permission_refusee")
         elif fait.genre == "interruption":
             compteurs["interruptions"] += 1
+            if fait.get("utilisateur"):
+                signal("interruptions_utilisateur")
             noter(fait, "interruption")
         elif fait.genre == "erreur":
             compteurs["erreurs"] += 1
@@ -331,7 +351,7 @@ def extraire(session: SessionLue, extraits: bool = False) -> Extraction:
         cible.chronologie = _borner(cible.chronologie, CHRONOLOGIE_MAX)
 
     faits = session.faits
-    fin = faits[-1] if faits and faits[-1].genre == "fin" else None
+    fin = faits[-1] if session.terminee and faits and faits[-1].genre == "fin" else None
     resume = {
         "duree_min": _secondes(session.debut, session.derniere_activite) // 60,
         "messages_utilisateur": sum(1 for f in faits if _humain(f)),

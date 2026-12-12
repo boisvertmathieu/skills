@@ -14,9 +14,10 @@ Genres de faits (Fait.genre) et champs utilisés :
 - agent_fin            : nom, appel, succes, annule, duree_ms, tokens, appels_outils, texte (erreur)
 - agent_selection      : nom          (agent personnalisé choisi pour la session principale)
 - agent_deselection    : —
-- outil                : nom, appel, succes (bool ou None), texte (erreur), agent
+- outil                : nom, appel, succes (bool ou None), texte (erreur), agent ; au lancement si connu.
+                         rang_debut et rang_fin (facultatifs) distinguent appels successifs et parallèles.
 - permission           : accordee (bool), agent
-- interruption         : —
+- interruption         : utilisateur (bool, uniquement si l'origine est explicite)
 - erreur               : texte
 - usage                : tokens, agent
 - compaction           : —

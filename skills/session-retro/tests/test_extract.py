@@ -9,7 +9,7 @@ import unittest
 from datetime import datetime, timezone
 from pathlib import Path
 
-from aide import FIXTURES, SESSION_A, SESSION_B, SESSION_C
+from aide import FIXTURES, SESSION_A, SESSION_B, SESSION_C, TestAvecEnvironnement
 
 import copilot_format
 import extract
@@ -110,6 +110,75 @@ class TestLectureFormat(unittest.TestCase):
     def test_niveau_fusion_absent_pour_un_autre_modele(self):
         arguments = copilot_format.arguments_analyse(FIXTURES, "autre-modele", "standard", "id", Path("/x"), Path("/u"))
         self.assertNotIn("--fusion-tier", arguments)
+
+
+class TestReprises(TestAvecEnvironnement):
+    def journal(self, *evenements):
+        maintenant = datetime.now(timezone.utc).isoformat()
+        journal = self.racine / "session-state" / SESSION_B / "events.jsonl"
+        lignes = [json.dumps({"timestamp": maintenant, **e}) for e in evenements]
+        journal.write_text("\n".join(lignes), encoding="utf-8")
+        return lire(SESSION_B, self.racine)
+
+    def test_resultats_dans_le_contexte_du_lancement_meme_si_ordre_inverse(self):
+        lue = self.journal(
+            {"type": "skill.invoked", "data": {"name": "a"}},
+            {"type": "tool.execution_start", "data": {"toolCallId": "1", "toolName": "bash"}},
+            {"type": "skill.invoked", "data": {"name": "b"}},
+            {"type": "tool.execution_start", "data": {"toolCallId": "2", "toolName": "bash"}},
+            {"type": "tool.execution_complete", "data": {"toolCallId": "2", "success": True}},
+            {"type": "tool.execution_complete", "data": {"toolCallId": "1", "success": False}},
+            {"type": "session.shutdown"},
+        )
+        a, b = extract.extraire(lue).cibles
+        self.assertEqual([c.compteurs["appels_outils"] for c in (a, b)], [1, 1])
+        self.assertEqual([c.compteurs["echecs_outils"] for c in (a, b)], [1, 0])
+
+    def test_appels_paralleles_du_meme_outil_ne_sont_pas_des_reprises(self):
+        for succes in (True, False):
+            lue = self.journal(
+                {"type": "skill.invoked", "data": {"name": "a"}},
+                {"type": "tool.execution_start", "data": {"toolCallId": "1", "toolName": "bash"}},
+                {"type": "tool.execution_start", "data": {"toolCallId": "2", "toolName": "bash"}},
+                {"type": "tool.execution_complete", "data": {"toolCallId": "1", "success": False}},
+                {"type": "tool.execution_complete", "data": {"toolCallId": "2", "success": succes}},
+            )
+            cible, = extract.extraire(lue).cibles
+            self.assertEqual(cible.signaux, {"serie_echecs_max": 1})
+
+    def test_reprise_apres_fermeture(self):
+        for activite in ({"type": "tool.execution_start", "data": {"toolCallId": "1"}}, {"type": "session.resume"}):
+            lue = self.journal({"type": "skill.invoked", "data": {"name": "a"}},
+                               {"type": "session.shutdown"}, activite)
+            self.assertFalse(lue.terminee)
+            bilan = extract.extraire(lue)
+            self.assertEqual(bilan.resume_session["fin"], "inconnue")
+            self.assertEqual(bilan.cibles[0].compteurs["appels_outils"], 0)
+            self.lancer()
+            self.assertNotIn(SESSION_B, self.etat_json()["sessions"])
+
+    def test_reprise_sans_date_ou_ligne_incomplete_apres_ancienne_fermeture(self):
+        lue = self.journal({"type": "session.shutdown", "timestamp": "2001-01-01T00:00:00Z"},
+                           {"type": "session.resume", "timestamp": None})
+        journal = self.racine / "session-state" / SESSION_B / "events.jsonl"
+        self.assertFalse(lue.terminee)
+        self.assertEqual(lue.derniere_activite, datetime.fromtimestamp(journal.stat().st_mtime, tz=timezone.utc))
+        self.journal({"type": "session.shutdown", "timestamp": "2001-01-01T00:00:00Z"})
+        with journal.open("a", encoding="utf-8") as fichier:
+            fichier.write('\n{"type":')
+        self.lancer()
+        self.assertNotIn(SESSION_B, self.etat_json()["sessions"])
+
+    def test_exclusion_des_evenements_ephemeres_et_outil_sans_fin(self):
+        lue = self.journal(
+            {"type": "skill.invoked", "data": {"name": "a"}},
+            {"type": "tool.execution_start", "data": {"toolCallId": "1"}},
+            {"type": "abort", "data": {"reason": "user_initiated"}},
+            {"type": "session.shutdown"}, {"type": "session.resume", "ephemeral": True},
+        )
+        self.assertTrue(lue.terminee)
+        cible, = extract.extraire(lue).cibles
+        self.assertEqual(cible.signaux, {"outils_indetermines": 1, "interruptions_utilisateur": 1})
 
 
 class TestExtracteur(unittest.TestCase):

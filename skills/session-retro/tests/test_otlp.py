@@ -133,6 +133,15 @@ class TestEnvoi(unittest.TestCase):
         self.assertFalse(resultat.succes)
         self.assertNotIn("confidentiel", resultat.message)
 
+    def test_seul_un_acquittement_otlp_json_confirme_la_reception(self):
+        for code, corps in ((202, b"{}"), (204, b""), (200, b""), (200, b"{}" + b" " * 65535),
+                            (200, b'{"partialSuccess":{"rejectedLogRecords":"1"},"partialSuccess":{}}')):
+            self.collecteur.codes = [code]
+            self.collecteur.reponse = corps
+            resultat = self.envoyer()
+            self.assertFalse(resultat.succes)
+            self.assertFalse(resultat.reprendre)
+
     def test_reprises_sur_503_et_429(self):
         self.collecteur.codes = [503, 429]
         resultat = self.envoyer(tentatives=4)

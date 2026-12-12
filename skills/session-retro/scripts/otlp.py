@@ -239,9 +239,14 @@ def envoyer(
         requete = urllib.request.Request(url, data=corps, headers=en_tetes, method="POST")
         try:
             with client.open(requete, timeout=delai_s) as reponse:
-                contenu = reponse.read(65536)
+                # L'acquittement OTLP/HTTP JSON est un HTTP 200 avec un objet (au minimum {}).
+                if reponse.status != 200:
+                    return ResultatEnvoi(False, False, f"réception incertaine (HTTP {reponse.status})")
+                contenu = reponse.read(65537)
                 try:
-                    partiel = json.loads(contenu or b"{}").get("partialSuccess", {})
+                    if len(contenu) > 65536:
+                        raise ValueError
+                    partiel = charger_json_strict(contenu.decode("utf-8")).get("partialSuccess", {})
                     nombre = partiel.get("rejectedLogRecords", 0)
                     if not re.fullmatch(r"[0-9]{1,19}", str(nombre)):
                         raise ValueError
@@ -279,7 +284,7 @@ class File:
 
     def ajouter(self, findings: List[Dict[str, Any]], cle: str) -> Path:
         self.dossier.mkdir(parents=True, exist_ok=True, mode=0o700)
-        horodatage = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S")
+        horodatage = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%f")
         chemin = self.dossier / f"{horodatage}-{cle[:16]}.json"
         descripteur, temporaire = tempfile.mkstemp(dir=str(self.dossier), prefix=".file.")
         with os.fdopen(descripteur, "w", encoding="utf-8") as fichier:
@@ -303,18 +308,22 @@ class File:
         self.rejets.mkdir(parents=True, exist_ok=True, mode=0o700)
         os.replace(chemin, self.rejets / chemin.name)
 
-    def purger(self, max_fichiers: int, max_jours: int) -> int:
-        """Supprime les fichiers trop vieux ou en trop (les plus anciens). Retourne le nombre supprimé."""
+    def purger_expires(self, max_jours: int) -> int:
+        """Ne jamais transmettre un lot au-delà de sa durée de conservation."""
         limite = datetime.now(timezone.utc) - timedelta(days=max_jours)
         supprimes = 0
-        fichiers = self.fichiers()
-        for i, chemin in enumerate(fichiers):
-            trop_vieux = datetime.fromtimestamp(chemin.stat().st_mtime, tz=timezone.utc) < limite
-            en_trop = i < len(fichiers) - max_fichiers
-            if trop_vieux or en_trop:
+        for chemin in self.fichiers():
+            if datetime.fromtimestamp(chemin.stat().st_mtime, tz=timezone.utc) < limite:
                 chemin.unlink()
                 supprimes += 1
         return supprimes
+
+    def limiter(self, max_fichiers: int) -> int:
+        """Limiter uniquement ce qui reste en attente après la tentative d'export."""
+        surplus = self.fichiers()[:-max_fichiers]
+        for chemin in surplus:
+            chemin.unlink()
+        return len(surplus)
 
     def compter(self) -> Tuple[int, int]:
         fichiers = self.fichiers()

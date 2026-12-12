@@ -140,7 +140,8 @@ class Config:
 
     @property
     def extraits(self) -> bool:
-        return self.texte("SESSION_RETRO_EXCERPTS").strip() == "1"
+        # « 1 » était la valeur par défaut en 1.0, pas un consentement à l'envoi.
+        return self.texte("SESSION_RETRO_EXCERPTS").strip() == "copilot"
 
     def endpoint_logs(self) -> str:
         base = self.texte("SESSION_RETRO_OTLP_ENDPOINT").rstrip("/")
@@ -190,6 +191,10 @@ def charger(fichier: Optional[Path] = None) -> Config:
     config = Config(valeurs)
     if config.extraits:
         config.avertissements.append("extraits activés : le résumé destiné à Copilot peut contenir du texte de session.")
+    elif config.texte("SESSION_RETRO_EXCERPTS").strip() != "0":
+        config.avertissements.append(
+            "SESSION_RETRO_EXCERPTS ignoré : extraits désactivés. Utilisez 0 ou, avec accord explicite, copilot."
+        )
     if "example.invalid" in config.texte("SESSION_RETRO_OTLP_ENDPOINT"):
         config.avertissements.append(
             "SESSION_RETRO_OTLP_ENDPOINT est encore la valeur fictive : l'export ira dans la file locale."

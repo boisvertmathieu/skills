@@ -216,23 +216,32 @@ def lire_session(session: SessionDisque, racine: Path, extraits: bool = False) -
     debut: Optional[datetime] = None
     derniere: Optional[datetime] = None
     repertoire: Optional[str] = None
-    outils_en_cours: Dict[str, Tuple[str, Optional[str]]] = {}
+    outils_en_cours: Dict[str, Fait] = {}
+    terminee = False
+    horodatage = None
 
-    for evenement, lisible in _evenements(session.dossier / "events.jsonl"):
+    for rang, (evenement, lisible) in enumerate(_evenements(session.dossier / "events.jsonl"), 1):
         if not lisible or evenement is None:
             illisibles += 1
+            # Une ligne encore en cours d'écriture peut appartenir à une reprise.
+            terminee = False
+            horodatage = None
             continue
         if evenement.get("ephemeral") or evenement.get("checkpoint"):
             continue
         type_ = evenement.get("type")
+        # Même une reprise non traduite en fait invalide la fermeture précédente.
+        terminee = type_ == "session.shutdown"
         donnees = evenement.get("data") if isinstance(evenement.get("data"), dict) else {}
         horodatage = lire_date(evenement.get("timestamp"))
         agent = evenement.get("agentId") if isinstance(evenement.get("agentId"), str) else None
         if horodatage:
             derniere = horodatage if derniere is None or horodatage > derniere else derniere
 
-        def ajouter(genre: str, **champs: Any) -> None:
-            faits.append(Fait(genre, horodatage, agent, champs))
+        def ajouter(genre: str, **champs: Any) -> Fait:
+            fait = Fait(genre, horodatage, agent, champs)
+            faits.append(fait)
+            return fait
 
         if type_ == "session.start":
             debut = lire_date(donnees.get("startTime")) or horodatage
@@ -241,6 +250,7 @@ def lire_session(session: SessionDisque, racine: Path, extraits: bool = False) -
                 repertoire = contexte["cwd"]
             ajouter("debut", modele=donnees.get("selectedModel"))
         elif type_ == "session.shutdown":
+            outils_en_cours.clear()
             ajouter("fin", normale=donnees.get("shutdownType") == "routine")
         elif type_ == "user.message":
             ajouter(
@@ -278,17 +288,21 @@ def lire_session(session: SessionDisque, racine: Path, extraits: bool = False) -
         elif type_ == "subagent.deselected":
             ajouter("agent_deselection")
         elif type_ == "tool.execution_start":
-            if isinstance(donnees.get("toolCallId"), str):
-                outils_en_cours[donnees["toolCallId"]] = (_texte(donnees.get("toolName")), agent)
+            appel = _texte(donnees.get("toolCallId"))
+            if appel:
+                # Réserver la place au lancement : le skill actif peut changer avant la fin.
+                outils_en_cours[appel] = ajouter(
+                    "outil", nom=_texte(donnees.get("toolName")), appel=appel, rang_debut=rang, succes=None, texte="",
+                )
         elif type_ == "tool.execution_complete":
             erreur = donnees.get("error") if isinstance(donnees.get("error"), dict) else {}
             appel = _texte(donnees.get("toolCallId"))
-            nom, agent_debut = outils_en_cours.pop(appel, ("", None))
-            agent = agent or agent_debut
-            ajouter(
-                "outil",
-                nom=nom,
-                appel=appel,
+            outil = outils_en_cours.pop(appel, None)
+            if outil is None:
+                outil = ajouter("outil", nom="", appel=appel)
+            outil.agent = outil.agent or agent
+            outil.champs.update(
+                rang_fin=rang,
                 succes=donnees.get("success") if isinstance(donnees.get("success"), bool) else None,
                 texte=_texte(erreur.get("message")),
             )
@@ -300,7 +314,7 @@ def lire_session(session: SessionDisque, racine: Path, extraits: bool = False) -
             elif genre.startswith("denied"):
                 ajouter("permission", accordee=False)
         elif type_ == "abort":
-            ajouter("interruption")
+            ajouter("interruption", utilisateur=donnees.get("reason") == "user_initiated")
         elif type_ == "session.error":
             ajouter("erreur", texte=_texte(donnees.get("message")))
         elif type_ == "assistant.usage":
@@ -309,7 +323,9 @@ def lire_session(session: SessionDisque, racine: Path, extraits: bool = False) -
         elif type_ == "session.compaction_complete":
             ajouter("compaction")
 
-    terminee = bool(faits) and faits[-1].genre == "fin"
+    if horodatage is None and session.derniere_modification:
+        # Ne pas conclure à l'inactivité sur la date d'une ancienne fermeture.
+        derniere = session.derniere_modification
     lue = SessionLue(
         identifiant=session.identifiant,
         debut=debut or session.creation,

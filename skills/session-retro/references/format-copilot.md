@@ -43,10 +43,10 @@ Fichiers non lus : `workspace.yaml`, `plan.md`, `session.db`, `checkpoints/`, `f
 | `subagent.started` | `agentName`, `toolCallId` | `agent_debut` |
 | `subagent.completed` / `subagent.failed` | `agentName`, `toolCallId`, `durationMs`, `totalTokens`, `totalToolCalls`, `cancelled`, `error` | `agent_fin` |
 | `subagent.selected` / `subagent.deselected` | `agentName` | `agent_selection` / `agent_deselection` |
-| `tool.execution_start` | `toolCallId`, `toolName`, `agentId` de l'enveloppe | nom de l'outil et contexte de repli si `agentId` est absent à la fin |
-| `tool.execution_complete` | `toolCallId`, `success` (indéterminé si absent ou non booléen), `error.message` | `outil` |
+| `tool.execution_start` | `toolCallId`, `toolName`, `agentId` de l'enveloppe | `outil` à l'instant du lancement ; résultat indéterminé jusqu'à la fin |
+| `tool.execution_complete` | `toolCallId`, `success` (indéterminé si absent ou non booléen), `error.message`, `agentId` | complète l'appel en place, y compris l'agent si absent ; crée un `outil` si le lancement manque |
 | `permission.completed` | `result.kind` (`approved*` / `denied*`) | `permission` |
-| `abort` | — | `interruption` |
+| `abort` | `reason` | `interruption` ; seule la valeur `user_initiated` produit le signal `interruptions_utilisateur` (à confirmer) |
 | `session.error` | `message` | `erreur` |
 | `assistant.usage` | `inputTokens`, `outputTokens` | `usage` |
 | `session.compaction_complete` | — | `compaction` |
@@ -59,8 +59,8 @@ Correspondances d'énumérations :
 
 - **Instance de sous-agent.** L'égalité `agentId` / `toolCallId` est prioritaire. Sinon, le script ne déduit une association que s'il reste un seul appel ouvert sans instance connue. Les faits ambigus sont comptés dans `faits_sans_agent_identifie`, pas imputés à un agent arbitraire. Erreurs et interruptions restent dans le contexte qui les a produites. Une fin manquante, une annulation et un échec explicite sont distingués.
 - **Fenêtre d'un skill.** De `skill.invoked` au premier des événements suivants : skill suivant dans le même contexte, changement ou fin de cet agent, prochain message humain (inclus), fin du journal. L'agent et son skill peuvent partager des événements : ne pas sommer leurs compteurs pour reconstituer la session. Une réaction après plusieurs fins de sous-agents n'est pas affectée à chacun.
-- **Indices.** Les alias `o1`, `o2`… indiquent le même nom d'outil, pas forcément la même commande. Une reprise réussie désigne un succès après un échec du même outil, dans la même invocation et sans autre appel intermédiaire. Les indices de cause sont des correspondances lexicales sur les erreurs ; leur absence n'exclut pas la cause. Aucun de ces indices n'est exporté en OTLP.
-- **Session terminée.** Le dernier fait est un `session.shutdown`, ou la session est inactive depuis `SESSION_RETRO_IDLE_HOURS`. Une session reprise après analyse n'est pas réanalysée.
+- **Indices.** Les alias `o1`, `o2`… indiquent le même nom d'outil, pas forcément la même commande. Une reprise réussie désigne un succès après un échec du même outil, dans la même invocation et sans autre appel intermédiaire. Les rangs de lancement et de fin dans le journal évitent de compter comme reprise un appel lancé avant que l'échec soit connu. Les indices de cause sont des correspondances lexicales sur les erreurs ; leur absence n'exclut pas la cause. Aucun de ces indices n'est exporté en OTLP.
+- **Session terminée.** Le dernier événement durable doit être un `session.shutdown`, ou la session doit être inactive depuis `SESSION_RETRO_IDLE_HOURS`. Une nouvelle activité, même non traduite en fait, invalide la fermeture précédente. La fermeture clôt les fenêtres d'attribution. Une session reprise après analyse n'est pas réanalysée automatiquement.
 - **Tokens d'analyse.** Ils sont lus dans le fichier `--usage-output-file` : totaux de premier niveau s'ils existent, sinon la plus grande somme parmi les ventilations (par modèle, par agent). À défaut, le budget repose sur une estimation (3,5 caractères par token).
 - **Noms intégrés.** Agents `explore`, `task`, `general-purpose`, `code-review` et `rubber-duck` ; skills `customize-cloud-agent`, `discover-resources`, `github-pr-media` et `pr-stack`.
 
