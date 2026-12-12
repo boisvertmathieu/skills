@@ -1,6 +1,10 @@
-"""La précision et le rappel portent sur les sessions réellement classées."""
+"""Vérifie la couverture et les scores avec et sans les échecs de classification."""
 import json
+import os
+import subprocess
+import sys
 import unittest
+from pathlib import Path
 
 from evaluer_classification import evaluer
 
@@ -14,11 +18,44 @@ class TestEvaluation(unittest.TestCase):
                {"statut": "rejetee"}, {"statut": "reportee"}]
         scores = evaluer(map(json.dumps, cas))
         self.assertEqual(scores["sessions"], {"analysees": 3, "rejetees": 1, "reportees": 1})
+        self.assertEqual(scores["taux_classification"], 0.6)
+        self.assertEqual(scores["sans_annotations"], 2)
+        self.assertIsNone(scores["corpus_complet"])
         self.assertEqual(scores["global"]["precision"], 0.5)
         self.assertEqual(scores["global"]["rappel"], 0.5)
         self.assertEqual(scores["par_type"]["bonne_delegation"]["faux_positifs"], 1)
         self.assertEqual(scores["par_type"]["bonne_delegation"]["faux_negatifs"], 1)
         self.assertIsNone(evaluer([])["global"]["precision"])
+        self.assertIsNone(evaluer([])["taux_classification"])
+
+    def test_rejet_et_report_comptent_dans_le_rappel_du_corpus(self):
+        attendu = {"cible": "c1", "type": "echec_execution", "categorie": "erreur"}
+        cas = [{"attendus": [attendu], "obtenus": [attendu]},
+               {"attendus": [attendu], "statut": "rejetee"},
+               {"attendus": [attendu], "statut": "reportee"}]
+        scores = evaluer(map(json.dumps, cas))
+        self.assertEqual(scores["global"]["rappel"], 1)
+        self.assertEqual(scores["corpus_complet"]["global"]["rappel"], 1 / 3)
+        self.assertEqual(scores["corpus_complet"]["par_type"]["echec_execution"]["faux_negatifs"], 2)
+
+    def test_production_hors_ligne_sur_sessions_annotees(self):
+        dossier = Path(__file__).resolve().parent
+        for mode, statut in (("valide", "analysee"), ("prose", "rejetee"), ("echec", "reportee")):
+            reponse = subprocess.run(
+                [sys.executable, str(dossier / "produire_corpus.py"), str(dossier / "fixtures/annotations.jsonl")],
+                capture_output=True, text=True, check=True,
+                env={"PATH": os.environ["PATH"], "FAKE_COPILOT_MODE": mode, "LANG": "C.UTF-8"},
+            )
+            lignes = reponse.stdout.splitlines()
+            self.assertEqual([json.loads(l)["statut"] for l in lignes], [statut, statut])
+            scores = evaluer(lignes)
+            if mode == "valide":
+                self.assertEqual([f["cible"] for f in json.loads(lignes[0])["obtenus"]], ["c1", "c2"])
+                self.assertEqual(scores["corpus_complet"]["global"]["vrais_positifs"], 2)
+            else:
+                self.assertEqual(scores["corpus_complet"]["global"]["faux_negatifs"], 4)
+            for interdit in ("11111111-", "id_finding", "extrait", "pytest-gen"):
+                self.assertNotIn(interdit, reponse.stdout)
 
     def test_doublons_et_valeurs_inconnues_refuses_sans_echo(self):
         cible = {"cible": "c1", "type": "autre", "categorie": "erreur"}

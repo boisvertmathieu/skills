@@ -1,7 +1,8 @@
 """Score hors ligne d'un corpus JSONL annoté, sans charger de session ni appeler le modèle.
 
-Une ligne par session : listes « attendus » et « obtenus » de constats, ou
-« statut » égal à « rejetee » ou « reportee ». Les références sont locales à la ligne.
+Une ligne par session avec les « attendus » et les « obtenus » de la classification.
+En cas de rejet ou de report, remplacer « obtenus » par « statut » égal à
+« rejetee » ou « reportee ». Les références sont locales à la ligne.
 """
 from __future__ import annotations
 
@@ -43,6 +44,8 @@ def evaluer(lignes: Iterable[str]):
     sessions = {"analysees": 0, "rejetees": 0, "reportees": 0}
     total = Counter()
     par_type = defaultdict(Counter)
+    manques = Counter()
+    sans_annotations = 0
     for numero, ligne in enumerate(lignes, 1):
         if not ligne.strip():
             continue
@@ -50,6 +53,12 @@ def evaluer(lignes: Iterable[str]):
             cas = charger_json_strict(ligne)
             statut = cas.get("statut", "analysee")
             if statut in ("rejetee", "reportee"):
+                if "obtenus" in cas and cas["obtenus"] != []:
+                    raise ValueError
+                if "attendus" in cas:
+                    manques.update(t for _, t, _ in cles(cas["attendus"], schema))
+                else:
+                    sans_annotations += 1
                 sessions[statut + "s"] += 1
                 continue
             if statut != "analysee":
@@ -63,7 +72,15 @@ def evaluer(lignes: Iterable[str]):
             total[genre] += len(ensemble)
             for _, type_, _ in ensemble:
                 par_type[type_][genre] += 1
-    return {"sessions": sessions, "global": mesures(total),
+    nombre = sum(sessions.values())
+    complet = None
+    if not sans_annotations:
+        # Sans réponse exploitable, chaque constat attendu est manqué.
+        complet = {"global": mesures(total + Counter(fn=sum(manques.values()))),
+                   "par_type": {t: mesures(par_type.get(t, Counter()) + Counter(fn=manques[t]))
+                                for t in sorted(set(par_type) | set(manques))}}
+    return {"sessions": sessions, "taux_classification": sessions["analysees"] / nombre if nombre else None,
+            "sans_annotations": sans_annotations, "corpus_complet": complet, "global": mesures(total),
             "par_type": {t: mesures(c) for t, c in sorted(par_type.items())}}
 
 

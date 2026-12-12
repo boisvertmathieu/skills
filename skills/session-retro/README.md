@@ -43,8 +43,8 @@ Les attributs OTLP sont préfixés par `session_retro.`. La ressource ne porte q
 1. **Lecture** (`scripts/copilot_format.py`, seul module qui connaît le format de Copilot CLI) : les sessions de `~/.copilot/session-state/` sont lues en lecture seule. Seules les colonnes `id`, `created_at` et `updated_at` de la table `sessions` de `~/.copilot/session-store.db` sont lues.
 2. **Extraction déterministe** (`scripts/extract.py`) : une passe attribue les événements à l'agent et au dernier skill actif dans leur contexte. Un appel d'outil appartient au contexte de son lancement, même si un autre skill démarre avant le résultat. Les appels sans fin connue sont comptés comme indéterminés. Les événements ambigus sont signalés plutôt que rattachés au hasard. Les compteurs couvrent toutes les invocations, même si la chronologie est réduite. Elle privilégie les erreurs, refus, issues et réactions. Les séries d'échecs d'un même outil, reprises réussies et indices d'erreurs courantes sont calculés localement.
 3. **Classification via Copilot** (`scripts/llm.py`) : `copilot -p` reçoit les consignes de `SKILL.md` et le résumé. Le script demande de désactiver outils, MCP, instructions personnalisées et synchronisation. Les noms de cibles et d'outils sont remplacés par des références locales. **Par défaut, aucun extrait**. `SESSION_RETRO_EXCERPTS=copilot` autorise des fragments de messages et d'erreurs (240 caractères maximum) dans le prompt, transmis au service Copilot et potentiellement visibles dans les arguments du processus ou le journal local de Copilot. Le masquage de secrets évidents n'est pas une garantie d'anonymisation.
-4. **Validation** (`scripts/validate.py`, `scripts/llm.py`) : schéma fermé, références limitées au lot, absence de doublons, puis vérification des indices disponibles. Par exemple, un blocage exige un refus compté ; une correction de résultat exige un extrait utilisateur. Le script rejette la session entière si un lot échoue. Une réponse vide reste valide : une analyse complète n'implique pas un constat par cible.
-5. **Export** (`scripts/otlp.py`) : validation du fichier de la file avant conversion, puis de la charge OTLP reconstruite. Les erreurs réseau, 408, 429 et certains 5xx sont repris avec délai croissant. En cas d'indisponibilité, la file attend la prochaine exécution. Seul un HTTP 200 avec une réponse JSON OTLP lisible confirme la réception. Un succès partiel avec refus, un autre 2xx ou une réponse illisible entraîne l'isolement du lot, sans confirmation individuelle ni rejeu automatique.
+4. **Validation** (`scripts/validate.py`, `scripts/llm.py`). Le script vérifie le schéma, les références du lot, les doublons et les indices disponibles. **Sans extrait utilisateur, 3 types sur 12 sont indisponibles** (`resultat_incorrect`, `consigne_ignoree`, `declenchement_inapproprie`). Le bilan et `--status` le rappellent. Pour `resultat_incorrect`, il faut une réaction après une réponse ou la fin réussie d'une délégation dans la même invocation. Le modèle doit encore déterminer si elle conteste le résultat. Un lot invalide fait rejeter la session entière. Une liste de constats vide reste valide.
+5. **Export** (`scripts/otlp.py`). Le script valide le fichier en attente puis la charge OTLP reconstruite. Il réessaie après une erreur réseau, un HTTP 408, 429 ou certains 5xx. Seul un HTTP 200 avec `{}` ou un objet `partialSuccess` conforme sans enregistrement refusé confirme la réception. Le script isole les lots à réception incertaine dans `rejets/`, notamment si une passerelle répond par une erreur JSON sous HTTP 200. Il ne les marque pas comme exportés et ne les renvoie pas automatiquement.
 6. **Idempotence** (`scripts/state.py`) : une session analysée est ignorée lors des prochaines exécutions automatiques, y compris si elle a repris. `--session` force une nouvelle analyse. Les identifiants de findings sont stables ; dédoublonnez aussi à la réception sur `id_finding` en cas de réponse perdue.
 
 **Plafonds par défaut** : 20 sessions, 150 000 tokens estimés par exécution, 20 000 tokens estimés par résumé (`SESSION_RETRO_MAX_TOKENS_SESSION`), sessions des 14 derniers jours. Un `session.shutdown` final ou 24 h d'inactivité rendent la session admissible. Au-delà de 10 cibles ou si le résumé ne tient pas dans le budget, le script utilise plusieurs lots (20 constats maximum par réponse). Chaque appel inclut les consignes et une marge de sortie dans l'estimation. Si l'ensemble ne tient pas, la session est reportée, jamais marquée comme analysée après un sous-ensemble. Si `sessions_reportees` persiste, augmentez le budget. Le coût réel peut différer de l'estimation.
@@ -65,7 +65,7 @@ Le script est idempotent. Il :
 4. planifie l'exécution quotidienne : timer systemd utilisateur (`Persistent=true`) ; à défaut, sous WSL, tâche Windows qui lance `wsl.exe` (`StartWhenAvailable`) ; à défaut, rien (le script le signale) ;
 5. affiche l'état.
 
-Options : `--planificateur auto|systemd|windows|aucun`, `--heure HH:MM` (12:40 par défaut, avec un délai aléatoire de 20 minutes au plus sous systemd), `--sur-place`, `--destination DOSSIER`, `--cle-hmac FICHIER`. Pour arrêter la planification sans désinstaller le skill, relancez l'installation avec `--planificateur aucun` : ce choix explicite retire le timer et la tâche Windows accessibles.
+Les options comprennent `--planificateur auto|systemd|windows|aucun`, `--heure HH:MM` (12:40 par défaut, avec un délai aléatoire de 20 minutes au plus sous systemd), `--sur-place`, `--destination DOSSIER` et `--cle-hmac FICHIER`. Pour arrêter la planification sans désinstaller le skill, relancez l'installation avec `--planificateur aucun`. Si le retrait de la tâche Windows ne peut pas être confirmé, le script s'arrête en erreur et conserve un avertissement visible dans `--status`. Vérifiez la tâche `session-retro` dans le Planificateur de tâches avant de réessayer.
 
 Ensuite :
 
@@ -98,7 +98,9 @@ python3 ~/.copilot/skills/session-retro/scripts/session_retro.py --dry-run --max
 
 Toutes les options de `config.env` peuvent aussi être passées en variables d'environnement. Le fichier [`config/config.example.env`](config/config.example.env) les documente.
 
-**Diagnostic** : `--session` avec un identifiant introuvable retourne 1 avant tout export. Un binaire Copilot absent, un délai dépassé ou une sortie non nulle suspendent la classification (code 1, `erreurs_copilot`). La session est reportée, sans consommer une tentative ; les lots déjà prêts restent exportables. Seules les réponses reçues mais invalides épuisent `SESSION_RETRO_MAX_TENTATIVES_ANALYSE` (3 par défaut, `sessions_abandonnees` dans le bilan). `--session` permet de réessayer après correction. L'échec d'une réanalyse forcée ne remet pas une session analysée dans le traitement automatique.
+**Diagnostic**. Un identifiant `--session` introuvable retourne 1 avant tout export. Un binaire Copilot absent, un délai dépassé ou une sortie non nulle suspendent la classification (code 1, `erreurs_copilot`). La session reste admissible sans consommer de tentative. Les lots déjà prêts restent exportables. Après l'échec d'un processus lancé en mode automatique, le prochain passage commence après la session concernée puis revient au début de la liste. Les simulations et les analyses forcées ne déplacent pas ce point de reprise.
+
+Le bilan compte chaque processus lancé dans `appels_modele`, même en cas d'échec, et chaque lot validé dans `reponses_validees`. Le total `tokens` inclut les relevés disponibles, même nuls, et les estimations de remplacement dont la somme figure dans `tokens_estimes`. Un démarrage impossible ne consomme aucun token. Seules les réponses invalides épuisent `SESSION_RETRO_MAX_TENTATIVES_ANALYSE` (3 par défaut). `--session` permet de réessayer après correction. L'échec d'une réanalyse forcée ne remet pas une session analysée dans le traitement automatique.
 
 Fichiers locaux, dans `~/.local/state/session-retro/` :
 - `state.json` : état d'idempotence (identifiants et statuts, aucun texte) ;
@@ -127,16 +129,25 @@ Les tests n'utilisent que la bibliothèque standard. Ils remplacent `copilot` pa
 
 Pour mesurer l'extraction seule, sans réseau ni lecture de sessions réelles : `PYTHONPATH=scripts python3 tests/mesurer_extraction.py` depuis ce dossier. Le script contrôle les volumes d'appels et d'échecs, puis donne la médiane de sept passages sur des délégations synthétiques. Il ne mesure ni la latence ni la justesse du modèle.
 
-Pour évaluer la qualité avant déploiement, annotez un jeu de sessions jetables, y compris des sessions sans constat attendu. Préparez un fichier JSONL local, une ligne par session. `attendus` contient vos annotations ; `obtenus` regroupe les `findings` des réponses validées de tous les lots de la session, avant pseudonymisation. Les trois champs indiqués suffisent : ne joignez aucun extrait.
+### Mesurer la classification
 
-```jsonl
-{"attendus":[{"cible":"c1","type":"echec_execution","categorie":"erreur"}],"obtenus":[]}
-{"attendus":[],"obtenus":[]}
-{"statut":"rejetee"}
-{"statut":"reportee"}
+Depuis le dossier du skill, reproduisez le calcul sur les deux sessions synthétiques annotées. Le faux Copilot applique des règles fixes. Ses scores vérifient le calcul et ne mesurent pas la qualité du modèle.
+
+```bash
+python3 tests/produire_corpus.py tests/fixtures/annotations.jsonl > corpus.jsonl
+python3 tests/evaluer_classification.py corpus.jsonl
 ```
 
-`python3 tests/evaluer_classification.py corpus.jsonl` calcule hors ligne la précision, le rappel et les faux positifs/négatifs, globalement et par type. Les références sont propres à chaque session. Les rejets et reports sont comptés séparément, hors des scores. Une métrique sans dénominateur vaut `null`.
+Pour une évaluation réelle, préparez un répertoire jetable contenant `session-state/<id>/events.jsonl` et annotez les sessions avant classification. Utilisez les références locales du résumé `--digest`. Incluez des sessions avec des cibles mais sans constat attendu. Une ligne par session suffit.
+
+```jsonl
+{"session":"exemple-a","attendus":[{"cible":"c1","type":"echec_execution","categorie":"erreur"}]}
+{"session":"exemple-b","attendus":[]}
+```
+
+Pour appeler le vrai modèle, ajoutez `--racine /chemin/du/jeu --copilot copilot` à la première commande et remplacez le fichier d'annotations. Cette option transmet les résumés sans extraits au service Copilot. Le CLI doit pouvoir s'authentifier avec un `COPILOT_HOME` temporaire. Le script utilise les plafonds de tokens par défaut et ne fait aucun export OTLP. Il produit les `obtenus` de tous les lots validés sans identifiants de session, ou indique le statut `rejetee` ou `reportee`.
+
+La seconde commande reste hors ligne. `taux_classification` indique la proportion de sessions classées. `global` et `par_type` mesurent la précision et le rappel sur ces sessions. `corpus_complet` compte aussi comme faux négatifs les constats attendus des sessions rejetées ou reportées. Si une ancienne ligne de rejet ou de report ne contient pas d'annotations, `sans_annotations` la signale et `corpus_complet` vaut `null`. Une métrique sans dénominateur vaut également `null`.
 
 ## À VALIDER
 

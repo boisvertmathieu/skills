@@ -8,6 +8,44 @@ from aide import DOSSIER_SKILL
 
 
 class TestPlanification(unittest.TestCase):
+    def test_aucun_ne_confirme_pas_un_retrait_windows_impossible(self):
+        with tempfile.TemporaryDirectory() as temp:
+            home = Path(temp)
+            marqueur = home / ".config/session-retro/planificateur"
+            marqueur.parent.mkdir(parents=True)
+            marqueur.write_text("tâche Windows session-retro via wsl.exe", encoding="utf-8")
+            for nom in ("systemctl", "powershell.exe", "wslpath"):
+                programme = home / nom
+                programme.write_text("#!/bin/sh\nexit " + ("1" if nom == "powershell.exe" else "0") + "\n")
+                programme.chmod(0o700)
+            env = {"HOME": temp, "PATH": f"{home}:/usr/bin:/bin", "WSL_DISTRO_NAME": "test", "LANG": "C.UTF-8"}
+            for mode in ("aucun", "systemd", "aucun"):
+                resultat = subprocess.run(
+                    ["bash", str(DOSSIER_SKILL / "scripts/install.sh"), "--planificateur", mode],
+                    env=env, capture_output=True, text=True,
+                )
+                self.assertNotEqual(resultat.returncode, 0)
+                self.assertIn("Windows", resultat.stderr)
+                self.assertIn("Windows", marqueur.read_text(encoding="utf-8"))
+                self.assertNotIn("aucun planificateur", resultat.stdout)
+                self.assertFalse((home / ".config/systemd/user/session-retro.timer").exists())
+                if mode == "systemd":
+                    (home / "powershell.exe").unlink()
+            resultat = subprocess.run(
+                ["bash", str(DOSSIER_SKILL / "scripts/uninstall.sh")],
+                env=env, capture_output=True, text=True,
+            )
+            self.assertNotEqual(resultat.returncode, 0)
+            self.assertIn("Windows", marqueur.read_text(encoding="utf-8"))
+            self.assertTrue((home / ".copilot/skills/session-retro/scripts/run.sh").exists())
+            (home / "systemctl").write_text("#!/bin/sh\necho ActiveState=active\n")
+            statut = subprocess.run(
+                ["python3", str(DOSSIER_SKILL / "scripts/session_retro.py"), "--status"],
+                env=env, capture_output=True, text=True, check=True,
+            )
+            self.assertIn("systemd actif", statut.stdout)
+            self.assertIn("Retrait non confirmé de la tâche Windows", statut.stdout)
+
     def test_aucun_retire_la_planification_et_preserve_la_configuration(self):
         with tempfile.TemporaryDirectory(prefix="retro test ") as temp:
             home = Path(temp)

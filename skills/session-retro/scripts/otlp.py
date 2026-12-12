@@ -246,7 +246,14 @@ def envoyer(
                 try:
                     if len(contenu) > 65536:
                         raise ValueError
-                    partiel = charger_json_strict(contenu.decode("utf-8")).get("partialSuccess", {})
+                    # Une passerelle peut renvoyer sa propre enveloppe d'erreur avec HTTP 200.
+                    acquittement = charger_json_strict(contenu.decode("utf-8"))
+                    if not isinstance(acquittement, dict) or set(acquittement) - {"partialSuccess"}:
+                        raise ValueError
+                    partiel = acquittement.get("partialSuccess", {})
+                    if (not isinstance(partiel, dict) or set(partiel) - {"rejectedLogRecords", "errorMessage"}
+                            or not isinstance(partiel.get("errorMessage", ""), str)):
+                        raise ValueError
                     nombre = partiel.get("rejectedLogRecords", 0)
                     if not re.fullmatch(r"[0-9]{1,19}", str(nombre)):
                         raise ValueError

@@ -33,6 +33,13 @@ if [ -f "$CONFIG_DIR/config.env" ]; then
   [ -z "$ETAT_CONFIG" ] || ETAT_DIR="${ETAT_CONFIG/#\~/$HOME}"
 fi
 
+# --- Ne pas effacer l'installation si la tâche Windows peut encore la lancer.
+SOURCE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+source "$SOURCE/scripts/planification.sh"
+if [ -f "$CONFIG_DIR/planificateur" ]; then
+  retirer_windows
+fi
+
 # --- Timer systemd
 if command -v systemctl >/dev/null 2>&1; then
   systemctl --user disable --now session-retro.timer >/dev/null 2>&1 || true
@@ -44,12 +51,6 @@ if [ -f "$UNITES/session-retro.timer" ] || [ -f "$UNITES/session-retro.service" 
   info "timer systemd retiré"
 fi
 
-# --- Tâche Windows (sous WSL)
-if command -v powershell.exe >/dev/null 2>&1; then
-  powershell.exe -NoProfile -NonInteractive -Command \
-    "Unregister-ScheduledTask -TaskName 'session-retro' -Confirm:\$false -ErrorAction SilentlyContinue" >/dev/null 2>&1 || true
-  info "tâche Windows retirée (si elle existait)"
-fi
 rm -f "$CONFIG_DIR/planificateur"
 
 # --- Copie du skill (jamais un dossier installé « sur place »)

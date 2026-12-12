@@ -140,6 +140,14 @@ class TestIdempotence(TestAvecEnvironnement):
         self.lancer("--max-sessions", "0")
         self.assertEqual(len(self.collecteur.requetes), 1)
 
+    def test_erreur_json_http_200_conserve_le_lot_sans_confirmation(self):
+        self.collecteur.reponse = b'{"error":"ingestion failed"}'
+        resultat = self.lancer("--session", SESSION_A)
+        self.assertNotIn("ingestion failed", resultat["stderr"])
+        self.assertEqual(self.etat_json()["exportes"], {})
+        chemin, = (self.etat / "rejets").glob("*.json")
+        self.assertEqual(len(json.loads(chemin.read_text(encoding="utf-8"))["findings"]), 2)
+
     def test_file_alteree_isolee_avant_serialisation(self):
         dossier = self.etat / "file"
         dossier.mkdir(parents=True)
@@ -223,8 +231,13 @@ class TestIdempotence(TestAvecEnvironnement):
         self.assertEqual(self.etat_json()["derniere_execution"]["bilan"]["sessions_en_cours"], 1)
 
     def test_statut(self):
-        self.lancer()
+        bilan = self.lancer()
         resultat = self.lancer("--status")
+        for type_ in ("consigne_ignoree", "resultat_incorrect", "declenchement_inapproprie"):
+            self.assertIn(type_, bilan["stderr"])
+            self.assertIn(type_, resultat["stdout"])
+        with mock.patch.dict(os.environ, SESSION_RETRO_EXCERPTS="copilot"):
+            self.assertNotIn("Types indisponibles", self.lancer("--status")["stdout"])
         self.assertEqual(resultat["code"], 0)
         self.assertIn("analysee 2", resultat["stdout"])
         self.assertIn("Findings acceptés par le collecteur : 4", resultat["stdout"])
@@ -251,6 +264,39 @@ class TestEchecs(TestAvecEnvironnement):
 class TestCopilotEnEchec(TestAvecEnvironnement):
     mode_copilot = "echec"
 
+    def test_sortie_en_erreur_comptee_avec_son_usage(self):
+        self.lancer("--session", SESSION_A)
+        bilan = self.etat_json()["derniere_execution"]["bilan"]
+        self.assertEqual(bilan["appels_modele"], 1)
+        self.assertEqual(bilan["tokens"], 1200)
+        self.assertEqual(bilan["reponses_validees"], 0)
+
+    def test_usage_nul_distinct_d_un_releve_absent(self):
+        for usage in (0, None):
+            with mock.patch("copilot_format.tokens_usage", return_value=usage):
+                self.lancer("--session", SESSION_A)
+            bilan = self.etat_json()["derniere_execution"]["bilan"]
+            self.assertEqual(bilan["tokens_estimes"], bilan["tokens"])
+            self.assertEqual(bilan["tokens"] > 0, usage is None)
+
+    def test_delai_depasse_puis_autre_session_prioritaire(self):
+        os.utime(self.racine / "session-state" / SESSION_A / "events.jsonl", (1, 1))
+        with mock.patch.dict(os.environ, FAKE_COPILOT_MODE="lent", SESSION_RETRO_LLM_TIMEOUT_S="1"):
+            self.assertEqual(self.lancer()["code"], 1)
+        bilan = self.etat_json()["derniere_execution"]["bilan"]
+        self.assertEqual((bilan["appels_modele"], bilan["tokens"]), (1, 1200))
+        self.assertNotIn(SESSION_A, self.etat_json()["sessions"])
+        self.lancer("--dry-run")
+        self.lancer("--session", SESSION_C)
+        self.assertEqual(self.etat_json()["reprendre_apres"], SESSION_A)
+        with mock.patch.dict(os.environ, FAKE_COPILOT_MODE="valide"):
+            self.lancer("--max-sessions", "1")
+            self.assertEqual(self.etat_json()["derniere_execution"]["bilan"]["reponses_validees"], 1)
+            self.assertEqual(self.etat_json()["sessions"][SESSION_C]["statut"], "analysee")
+            self.assertNotIn(SESSION_A, self.etat_json()["sessions"])
+            self.lancer()
+            self.assertEqual(self.etat_json()["sessions"][SESSION_A]["statut"], "analysee")
+
     def test_panne_globale_puis_reprise_sans_abandon(self):
         for i in range(3):
             resultat = self.lancer()
@@ -270,7 +316,9 @@ class TestCopilotEnEchec(TestAvecEnvironnement):
         self.assertEqual(resultat["code"], 1)
         self.assertIn("introuvable", resultat["stderr"])
         self.assertNotIn(SESSION_A, self.etat_json()["sessions"])
-        self.assertEqual(self.etat_json()["derniere_execution"]["bilan"]["sessions_reportees"], 1)
+        bilan = self.etat_json()["derniere_execution"]["bilan"]
+        self.assertEqual(bilan["sessions_reportees"], 1)
+        self.assertEqual((bilan["appels_modele"], bilan["tokens"]), (0, 0))
 
 
 class TestSansCle(TestAvecEnvironnement):

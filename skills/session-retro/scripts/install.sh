@@ -137,8 +137,7 @@ printf 'mode=%s\ndestination=%s\n' "$MODE" "$DESTINATION" > "$CONFIG_DIR/install
 # --- 3. Planification
 RUN_SH="$DESTINATION/scripts/run.sh"
 systemd_utilisable() { command -v systemctl >/dev/null 2>&1 && systemctl --user show-environment >/dev/null 2>&1; }
-est_wsl() { [ -n "${WSL_DISTRO_NAME:-}" ] || grep -qi microsoft /proc/version 2>/dev/null; }
-windows_utilisable() { est_wsl && command -v powershell.exe >/dev/null 2>&1 && command -v wslpath >/dev/null 2>&1; }
+source "$SOURCE/scripts/planification.sh"
 
 installer_systemd() {
   local unites="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user"
@@ -150,12 +149,6 @@ installer_systemd() {
   systemctl --user enable --now session-retro.timer >/dev/null
   echo "timer systemd utilisateur session-retro.timer (quotidien, $HEURE)" > "$CONFIG_DIR/planificateur"
   info "timer systemd activé (quotidien vers $HEURE, Persistent=true)"
-}
-retirer_windows() {
-  if windows_utilisable; then
-    powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass \
-      -File "$(wslpath -w "$DESTINATION/windows/register-task.ps1")" -Distro "${WSL_DISTRO_NAME:-}" -Supprimer >/dev/null 2>&1 || true
-  fi
 }
 installer_windows() {
   powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass \
@@ -174,18 +167,20 @@ retirer_systemd() {
 # Seul le choix explicite « aucun » demande de retirer une planification antérieure.
 # Un échec de détection automatique (p. ex. hors session systemd) ne le demande pas.
 if [ "$PLANIFICATEUR" = "aucun" ] && [ -f "$CONFIG_DIR/planificateur" ]; then
-  retirer_systemd
   retirer_windows
+  retirer_systemd
 elif [ "$PLANIFICATEUR" = "auto" ]; then
   if systemd_utilisable; then PLANIFICATEUR="systemd"
   elif windows_utilisable; then PLANIFICATEUR="windows"
+  elif [ -f "$CONFIG_DIR/planificateur" ]; then PLANIFICATEUR="conserver"
   else PLANIFICATEUR="aucun"; fi
 fi
 case "$PLANIFICATEUR" in
   systemd) systemd_utilisable || erreur "systemd utilisateur indisponible (sous WSL : [boot] systemd=true dans /etc/wsl.conf)"
-           installer_systemd; retirer_windows ;;
+           retirer_windows; installer_systemd ;;
   windows) windows_utilisable || erreur "planificateur Windows indisponible (WSL et powershell.exe requis)"
            retirer_systemd; installer_windows ;;
+  conserver) info "planification antérieure non vérifiable, état conservé" ;;
   aucun)   echo "aucun planificateur : lancez $RUN_SH vous-même, ou par cron." > "$CONFIG_DIR/planificateur"
            info "aucune planification installée" ;;
 esac

@@ -4,6 +4,7 @@ Fichier JSON unique (écriture atomique) dans le dossier d'état :
 - sessions        : identifiant brut -> statut d'analyse (une session analysée ne l'est plus jamais) ;
 - analyses        : identifiants des sessions créées par `copilot -p` pour l'analyse, à exclure ;
 - exportes        : identifiants de findings déjà acceptés par le collecteur ;
+- reprendre_apres : session à dépasser au prochain passage après une panne du CLI ;
 - derniere_execution : résumé chiffré de la dernière exécution.
 
 L'état reste sur le poste et ne contient aucun texte de session.
@@ -36,6 +37,7 @@ class Etat:
         self.chemin = dossier / "state.json"
         self.donnees: Dict[str, Any] = {
             "version": VERSION_ETAT, "sessions": {}, "analyses": {}, "exportes": {}, "derniere_execution": None,
+            "reprendre_apres": None,
         }
         if self.chemin.is_file():
             contenu = json.loads(self.chemin.read_text(encoding="utf-8"))

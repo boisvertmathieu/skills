@@ -20,6 +20,38 @@ def extraire(*faits):
 
 
 class TestAttribution(unittest.TestCase):
+    def test_agent_ferme_ne_recupere_pas_l_appel_encore_libre(self):
+        for precedents in ([], [fait("outil", agent="a", succes=True)]):
+            bilan = extraire(
+                fait("agent_debut", appel="a", nom="premier"), fait("agent_debut", appel="b", nom="second"),
+                *precedents, fait("agent_fin", appel="a", succes=True), fait("erreur", agent="a"),
+                fait("outil", agent="instance-b", succes=True), fait("agent_fin", appel="b", succes=True),
+            )
+            self.assertEqual(bilan.resume_session["faits_sans_agent_identifie"], 1)
+            self.assertEqual([c.compteurs["erreurs"] for c in bilan.cibles], [0, 0])
+            self.assertEqual(bilan.cibles[1].compteurs["appels_outils"], 1)
+
+    def test_resultat_incorrect_exige_une_reaction_dans_la_meme_invocation(self):
+        agent = fait("agent_selection", nom="a")
+        question = fait("message_utilisateur", texte="Calcule le total")
+        reponse = fait("message_assistant", texte="42")
+        correction = fait("message_utilisateur", texte="Le total est 43")
+        debut = fait("agent_debut", nom="a", appel="x")
+        constat = {"type": "resultat_incorrect", "suggestions": []}
+        for faits, attendu in (
+            ([agent, question], False), ([agent, question, reponse], False),
+            ([agent, reponse, agent, question], False),
+            ([agent, question, reponse, correction, reponse], True),
+            ([fait("skill", nom="s"), reponse, correction], True),
+            ([debut, fait("agent_fin", appel="x", succes=True), correction], True),
+            ([debut, fait("agent_fin", appel="x", annule=True), question], False),
+        ):
+            with self.subTest(faits=faits):
+                session = SessionLue("test", None, None, True, None, faits)
+                bilan = extract.extraire(session, extraits=True)
+                self.assertEqual(llm.constat_etaye(constat, bilan.digest(True)["cibles"][0]), attendu)
+                self.assertFalse(llm.constat_etaye(constat, bilan.digest(False)["cibles"][0]))
+
     def test_skills_successifs_et_repetes_sans_double_compte(self):
         a, b = extraire(
             fait("skill", nom="a"), fait("outil", nom="x", succes=False),

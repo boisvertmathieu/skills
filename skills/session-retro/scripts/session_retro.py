@@ -45,6 +45,7 @@ from validate import MOTIF_NOM, charger_schema, schema_avec_noms, valider  # noq
 
 CODE_OK, CODE_ERREUR, CODE_CONFIG, CODE_FUITE = 0, 1, 2, 3
 MARGE_SORTIE_TOKENS = 1500  # réponse du modèle, ajoutée à l'estimation du prompt
+LIMITES_SANS_EXTRAITS = "Types indisponibles sans extrait utilisateur : " + ", ".join(llm.TYPES_AVEC_EXTRAIT)
 
 
 def heure(date: Optional[datetime]) -> str:
@@ -96,6 +97,7 @@ class Execution:
         self.bilan: Dict[str, int] = {
             "sessions_lues": 0, "sessions_analysees": 0, "sessions_sans_cible": 0, "sessions_en_echec": 0,
             "sessions_en_cours": 0, "sessions_reportees": 0, "cibles_analysees": 0, "appels_modele": 0,
+            "reponses_validees": 0, "tokens_estimes": 0,
             "sessions_abandonnees": 0, "erreurs_copilot": 0, "lots_purges": 0,
             "findings": 0, "tokens": 0, "exportes": 0, "lots_rejetes": 0,
         }
@@ -115,6 +117,13 @@ class Execution:
             and (s.derniere_modification is None or s.derniere_modification >= limite)
         ]
         retenues.sort(key=lambda s: (s.derniere_modification or maintenant(), s.identifiant))
+        # L'appel en panne reste admissible, mais ne bloque pas les autres à chaque passage.
+        apres = self.etat.donnees["reprendre_apres"]
+        if apres and not self.dry_run:
+            self.etat.donnees["reprendre_apres"] = None
+            for i, session in enumerate(retenues):
+                if session.identifiant == apres:
+                    return retenues[i + 1:] + retenues[:i + 1]
         return retenues
 
     def terminee(self, lue: Any) -> bool:
@@ -166,8 +175,15 @@ class Execution:
         }
 
     # --- analyse
-    def classer(self, extraction: extract.Extraction, consignes: str) -> Tuple[List[Dict[str, Any]], List[str]]:
-        """Traite tous les lots ou aucun : ne jamais valider une session partielle."""
+    def compter_appel(self, tokens: Optional[int], estimation: int) -> None:
+        self.bilan["appels_modele"] += 1
+        if tokens is None:
+            self.bilan["tokens_estimes"] += estimation
+            tokens = estimation
+        self.bilan["tokens"] += tokens
+
+    def classer(self, extraction: extract.Extraction, consignes: str) -> Tuple[List[Tuple[str, Dict[str, Any]]], List[str]]:
+        """Conserve la référence locale à côté du constat validé, sans jamais l'exporter."""
         lots = extract.digests_bornes(extraction, self.cfg.extraits, self.cfg.entier("SESSION_RETRO_MAX_TOKENS_SESSION"),
                                       llm.octets_disponibles(consignes))
         prompts = [llm.construire_prompt(consignes, digest) for digest, _ in lots]
@@ -176,7 +192,7 @@ class Execution:
             raise extract.BudgetInsuffisant("plafond de tokens insuffisant pour la session complète")
 
         par_ref = {c.ref: c for c in extraction.cibles}
-        findings: List[Dict[str, Any]] = []
+        resultats: List[Tuple[str, Dict[str, Any]]] = []
         for (digest, _), prompt, estimation in zip(lots, prompts, estimations):
             if self.bilan["tokens"] + estimation > self.max_tokens:
                 raise extract.BudgetInsuffisant("plafond de tokens atteint après mesure de l'usage")
@@ -184,14 +200,18 @@ class Execution:
             identifiant = str(uuid.uuid4())
             self.etat.noter_analyse(identifiant)
             self.etat.sauvegarder()  # exclure cet appel même en cas d'arrêt brutal
-            resultat = llm.analyser(
-                prompt, set(cibles), self.schema, identifiant,
-                binaire=self.cfg.texte("SESSION_RETRO_COPILOT_BIN"), racine=self.racine,
-                modele=self.cfg.texte("SESSION_RETRO_MODEL"), niveau_fusion=self.cfg.texte("SESSION_RETRO_FUSION_TIER"),
-                dossier_travail=self.travail, delai_s=self.cfg.entier("SESSION_RETRO_LLM_TIMEOUT_S"),
-            )
-            self.bilan["appels_modele"] += 1
-            self.bilan["tokens"] += resultat.tokens or estimation
+            try:
+                resultat = llm.analyser(
+                    prompt, set(cibles), self.schema, identifiant,
+                    binaire=self.cfg.texte("SESSION_RETRO_COPILOT_BIN"), racine=self.racine,
+                    modele=self.cfg.texte("SESSION_RETRO_MODEL"), niveau_fusion=self.cfg.texte("SESSION_RETRO_FUSION_TIER"),
+                    dossier_travail=self.travail, delai_s=self.cfg.entier("SESSION_RETRO_LLM_TIMEOUT_S"),
+                )
+            except llm.ErreurAnalyse as exc:
+                if exc.lance:
+                    self.compter_appel(exc.tokens, estimation)
+                raise
+            self.compter_appel(resultat.tokens, estimation)
             if resultat.erreurs or resultat.sortie is None:
                 return [], resultat.erreurs or ["réponse absente"]
             for brut in resultat.sortie["findings"]:
@@ -201,8 +221,9 @@ class Execution:
                 erreurs = valider(finding, self.schema)
                 if erreurs:
                     return [], erreurs
-                findings.append(finding)
-        return findings, []
+                resultats.append((brut["cible"], finding))
+            self.bilan["reponses_validees"] += 1
+        return resultats, []
 
     def analyser(self, candidates: List[SessionDisque], forcer: bool) -> None:
         consignes = llm.consignes_classification()
@@ -226,12 +247,14 @@ class Execution:
                 continue
             avant = self.bilan["appels_modele"]
             try:
-                findings, erreurs = self.classer(extraction, consignes)
+                resultats, erreurs = self.classer(extraction, consignes)
             except llm.ErreurAnalyse as exc:
                 # Une panne du CLI peut toucher toutes les sessions. Ne pas épuiser
                 # leurs tentatives ni répéter un appel voué à l'échec pour chacune.
                 self.bilan["erreurs_copilot"] += 1
                 self.bilan["sessions_reportees"] += 1
+                if exc.lance and not self.dry_run and not forcer:
+                    self.etat.donnees["reprendre_apres"] = lue.identifiant
                 journal(f"classification suspendue : {exc}. Session reportée, aucune tentative décomptée.")
                 break
             except extract.BudgetInsuffisant as exc:
@@ -253,6 +276,7 @@ class Execution:
                         self.bilan["sessions_abandonnees"] += 1
                     self.etat.sauvegarder()
                 continue
+            findings = [finding for _, finding in resultats]
             self.bilan["sessions_analysees"] += 1
             self.bilan["cibles_analysees"] += len(extraction.cibles)
             self.bilan["findings"] += len(findings)
@@ -341,6 +365,8 @@ def afficher_statut(cfg: configuration.Config) -> int:
     print(f"Collecteur OTLP : {hote}" + (" (valeur fictive, export désactivé)" if "example.invalid" in hote else ""))
     print(f"Modèle : {cfg.texte('SESSION_RETRO_MODEL')} {cfg.texte('SESSION_RETRO_FUSION_TIER')}".rstrip())
     print("Extraits transmis à Copilot : " + ("oui" if cfg.extraits else "non"))
+    if not cfg.extraits:
+        print(LIMITES_SANS_EXTRAITS)
     derniere = etat.donnees.get("derniere_execution")
     if derniere:
         print(f"Dernière exécution : {derniere.get('le')} ({'simulation' if derniere.get('dry_run') else 'réelle'})")
@@ -355,6 +381,8 @@ def afficher_statut(cfg: configuration.Config) -> int:
 
 
 def planification() -> str:
+    marqueur = configuration.DOSSIER_CONFIG / "planificateur"
+    etat = marqueur.read_text(encoding="utf-8").strip() if marqueur.is_file() else ""
     if shutil.which("systemctl"):
         try:
             sortie = subprocess.run(
@@ -363,13 +391,11 @@ def planification() -> str:
             ).stdout
             valeurs = dict(l.split("=", 1) for l in sortie.splitlines() if "=" in l)
             if valeurs.get("ActiveState") == "active":
-                return f"timer systemd actif, prochaine exécution {valeurs.get('NextElapseUSecRealtime') or 'inconnue'}"
+                timer = f"timer systemd actif, prochaine exécution {valeurs.get('NextElapseUSecRealtime') or 'inconnue'}"
+                return f"{timer}. {etat}" if "Windows" in etat else timer
         except (OSError, subprocess.SubprocessError):
             pass
-    marqueur = configuration.DOSSIER_CONFIG / "planificateur"
-    if marqueur.is_file():
-        return marqueur.read_text(encoding="utf-8").strip()
-    return "aucune détectée"
+    return etat or "aucune détectée"
 
 
 def main(argv: Optional[List[str]] = None) -> int:
@@ -446,6 +472,8 @@ def main(argv: Optional[List[str]] = None) -> int:
         execution.etat.donnees["derniere_execution"] = {"le": iso(maintenant()), "dry_run": args.dry_run, "bilan": execution.bilan}
         execution.etat.purger()
         execution.etat.sauvegarder()
+        if not cfg.extraits:
+            journal(LIMITES_SANS_EXTRAITS)
         journal(
             "bilan : " + ", ".join(f"{k} {v}" for k, v in execution.bilan.items())
             + (f" ; export : {otlp.resultat_texte(resultat)}" if not args.dry_run else " ; simulation, aucun envoi OTLP")

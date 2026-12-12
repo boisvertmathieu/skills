@@ -122,7 +122,7 @@ def _occurrences(session: SessionLue) -> Tuple[List[_Occurrence], int]:
     groupes: Dict[Tuple[str, str], Cible] = {}
     agents: Dict[str, _Occurrence] = {}
     skills: Dict[str, _Occurrence] = {}
-    instances: Dict[str, str] = {}  # agentId -> toolCallId ouvert
+    instances: Dict[str, str] = {}  # agentId -> toolCallId, y compris après la fin de l'appel
     libres: set = set()
     ambigus: set = set()
     non_attribues = 0
@@ -173,6 +173,8 @@ def _occurrences(session: SessionLue) -> Tuple[List[_Occurrence], int]:
             appel = fait.get("appel")
             if appel:
                 agents[appel] = occ
+                # Réserver aussi l'identifiant direct, même si son premier fait arrive en retard.
+                instances[appel] = appel
                 libres.add(appel)
             continue
         if fait.genre == "agent_fin":
@@ -248,6 +250,8 @@ def _mesurer(occ: _Occurrence, debut: Optional[datetime], outils: Dict[str, str]
     dernier_echec = None
     fin_dernier_echec = 0
     reponse = next((f for f in reversed(occ.faits) if f.genre == "message_assistant"), None)
+    # Établir le lien avant de regrouper les invocations ou de tronquer la chronologie.
+    reponse_recue = False
     for fait in occ.faits:
         if fait.genre == "outil":
             appels += 1
@@ -286,11 +290,15 @@ def _mesurer(occ: _Occurrence, debut: Optional[datetime], outils: Dict[str, str]
             noter(fait, "erreur", True)
         elif fait.genre == "usage":
             tokens += fait.get("tokens") or 0
-        elif fait is reponse:
-            noter(fait, "reponse_finale", True)
+        elif fait.genre == "message_assistant":
+            if not extraits or (fait.get("texte") or "").strip():
+                reponse_recue = True
+            if fait is reponse:
+                noter(fait, "reponse_finale", True)
         elif _humain(fait):
             compteurs["messages_utilisateur"] += 1
-            noter(fait, "message_utilisateur", True)
+            noter(fait, "reaction_utilisateur" if reponse_recue else "message_utilisateur", True)
+            reponse_recue = False
 
     duree = _secondes(occ.debut.horodatage, occ.fin.horodatage)
     fin = occ.bilan_agent
@@ -315,7 +323,8 @@ def _mesurer(occ: _Occurrence, debut: Optional[datetime], outils: Dict[str, str]
         signal("agents_sans_fin")
     if occ.reaction:
         compteurs["messages_utilisateur"] += 1
-        noter(occ.reaction, "reaction_utilisateur", True)
+        termine = fin and fin.get("succes") and not fin.get("annule")
+        noter(occ.reaction, "reaction_utilisateur" if termine else "message_utilisateur", True)
     compteurs["appels_outils"] += appels
     compteurs["tokens"] += tokens
     compteurs["duree_s"] += duree

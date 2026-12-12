@@ -135,12 +135,23 @@ class TestEnvoi(unittest.TestCase):
 
     def test_seul_un_acquittement_otlp_json_confirme_la_reception(self):
         for code, corps in ((202, b"{}"), (204, b""), (200, b""), (200, b"{}" + b" " * 65535),
+                            (200, b'{"error":"ingestion failed"}'), (200, b'{"status":"ok"}'),
+                            (200, b'{"partialSuccess":{},"error":"failed"}'),
+                            (200, b'{"partialSuccess":{"error":"failed"}}'),
+                            (200, b'{"partialSuccess":{"errorMessage":false}}'),
+                            (200, b'{"partialSuccess":{"rejectedLogRecords":true}}'),
                             (200, b'{"partialSuccess":{"rejectedLogRecords":"1"},"partialSuccess":{}}')):
             self.collecteur.codes = [code]
             self.collecteur.reponse = corps
             resultat = self.envoyer()
             self.assertFalse(resultat.succes)
             self.assertFalse(resultat.reprendre)
+
+    def test_acquittements_avec_ou_sans_avertissement(self):
+        for corps in (b'{}', b'{"partialSuccess":{}}',
+                      b'{"partialSuccess":{"rejectedLogRecords":"0","errorMessage":"attention"}}'):
+            self.collecteur.reponse = corps
+            self.assertTrue(self.envoyer().succes)
 
     def test_reprises_sur_503_et_429(self):
         self.collecteur.codes = [503, 429]

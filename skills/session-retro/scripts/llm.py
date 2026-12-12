@@ -23,10 +23,14 @@ DOSSIER_SKILL = Path(__file__).resolve().parent.parent
 BALISE_DEBUT = "<!-- debut-consignes-classification -->"
 BALISE_FIN = "<!-- fin-consignes-classification -->"
 TAILLE_ARGUMENT_MAX = 120_000  # sous la limite Linux de 128 Kio par argument
+TYPES_AVEC_EXTRAIT = ("resultat_incorrect", "consigne_ignoree", "declenchement_inapproprie")
 
 
 class ErreurAnalyse(Exception):
-    pass
+    def __init__(self, message: str, *, lance: bool = False, tokens: Optional[int] = None):
+        super().__init__(message)
+        self.lance = lance
+        self.tokens = tokens
 
 
 def consignes_classification(chemin: Path = DOSSIER_SKILL / "SKILL.md") -> str:
@@ -77,7 +81,9 @@ def constat_etaye(finding: Dict[str, Any], cible: Dict[str, Any]) -> bool:
 
     avis = any(e["e"] in ("message_utilisateur", "reaction_utilisateur") and e.get("extrait")
                for e in cible["chronologie"])
-    if type_ in ("resultat_incorrect", "consigne_ignoree", "declenchement_inapproprie"):
+    if type_ == "resultat_incorrect":
+        return any(e["e"] == "reaction_utilisateur" and e.get("extrait") for e in cible["chronologie"])
+    if type_ in TYPES_AVEC_EXTRAIT:
         return avis
     evenements = {e["e"] for e in cible["chronologie"]}
     issue = bool(signaux.get("agents_termines")) or ("reponse_finale" in evenements and ("outil_ok" in evenements or avis))
@@ -160,24 +166,27 @@ def appeler_copilot(
             [binaire, "-p", prompt, *arguments],
             stdin=subprocess.DEVNULL,
             capture_output=True,
-            text=True,
             timeout=delai_s,
             env={**_environnement(), "COPILOT_HOME": str(racine)},
             check=False,
         )
         tokens = copilot_format.tokens_usage(fichier_usage)
+        if resultat.returncode != 0:
+            raise ErreurAnalyse(f"copilot a terminé avec le code {resultat.returncode}", lance=True, tokens=tokens)
+        try:
+            return resultat.stdout.decode("utf-8"), tokens, identifiant
+        except UnicodeDecodeError as exc:
+            raise ErreurAnalyse("réponse Copilot illisible", lance=True, tokens=tokens) from exc
     except FileNotFoundError as exc:
         raise ErreurAnalyse("binaire Copilot introuvable") from exc
     except subprocess.TimeoutExpired as exc:
-        raise ErreurAnalyse(f"délai dépassé ({delai_s} s)") from exc
+        raise ErreurAnalyse(f"délai dépassé ({delai_s} s)", lance=True,
+                            tokens=copilot_format.tokens_usage(fichier_usage)) from exc
     except (OSError, UnicodeError) as exc:
         raise ErreurAnalyse("échec de l'appel à Copilot") from exc
     finally:
         shutil.rmtree(travail, ignore_errors=True)
         fichier_usage.unlink(missing_ok=True)
-    if resultat.returncode != 0:
-        raise ErreurAnalyse(f"copilot a terminé avec le code {resultat.returncode}")
-    return resultat.stdout, tokens, identifiant
 
 
 def analyser(prompt: str, refs: Set[str], schema: Dict[str, Any], identifiant: str, **options: Any) -> ResultatAnalyse:

@@ -2,7 +2,7 @@
 # Appele par scripts/install.sh et scripts/uninstall.sh. Fichier volontairement en ASCII
 # (Windows PowerShell 5.1 lit les fichiers sans BOM comme ANSI).
 param(
-  [Parameter(Mandatory = $true)][string]$Distro,
+  [string]$Distro = "",
   [string]$Script = "",
   [string]$Heure = "12:40",
   [string]$Nom = "session-retro",
@@ -11,9 +11,18 @@ param(
 $ErrorActionPreference = "Stop"
 
 if ($Supprimer) {
-  Unregister-ScheduledTask -TaskName $Nom -Confirm:$false -ErrorAction SilentlyContinue
+  # Une enumeration reussie sans correspondance confirme aussi une suppression anterieure.
+  function Test-TacheRetro {
+    $taches = Get-ScheduledTask -TaskPath '\' -ErrorAction Stop
+    return $Nom -in $taches.TaskName
+  }
+  if (Test-TacheRetro) {
+    Unregister-ScheduledTask -TaskPath '\' -TaskName $Nom -Confirm:$false -ErrorAction Stop
+    if (Test-TacheRetro) { throw "La tache Windows existe toujours." }
+  }
   exit 0
 }
+if (-not $Distro) { throw "Parametre -Distro requis" }
 if (-not $Script) { throw "Parametre -Script requis" }
 
 $argumentsWsl = '-d "{0}" -- /bin/bash "{1}"' -f $Distro, $Script
