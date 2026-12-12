@@ -159,6 +159,42 @@ class TestLectureFormat(unittest.TestCase):
             self.assertEqual(task.signaux["option_invalide"], 1)
             self.assertEqual(task.signaux["dependance_manquante"], 1)
 
+    def test_result_content_echec_subagent_run_id_et_bom(self):
+        with tempfile.TemporaryDirectory() as temp:
+            racine = Path(temp)
+            dossier = racine / "session-state" / "s3"
+            dossier.mkdir(parents=True)
+            evenements = [
+                {"type": "subagent.started", "timestamp": "2026-11-02T10:00:00Z",
+                 "data": {"agentName": "explore", "subagentRunId": "run-1"}},
+                {"type": "tool.execution_start", "timestamp": "2026-11-02T10:00:01Z",
+                 "data": {"toolCallId": "t1", "subagentRunId": "run-1"}},
+                {"type": "tool.execution_end", "timestamp": "2026-11-02T10:00:02Z",
+                 "data": {"toolCallId": "t1", "toolName": "bash", "success": False,
+                          "result": {"content": "bash: jq: command not found"}}},
+                {"type": "assistant.usage", "timestamp": "2026-11-02T10:00:03Z", "subagentRunId": "run-1",
+                 "data": {"input_tokens": 120, "output_tokens": 30}},
+                {"type": "subagent.completed", "timestamp": "2026-11-02T10:00:04Z",
+                 "data": {"subagentRunId": "run-1"}},
+                {"type": "session.shutdown", "timestamp": "2026-11-02T10:00:05Z", "data": {"shutdownType": "routine"}},
+            ]
+            (dossier / "events.jsonl").write_text(
+                "\ufeff" + "\n".join(map(json.dumps, evenements)), encoding="utf-8",
+            )
+            lue = lire("s3", racine)
+            self.assertEqual(lue.lignes_illisibles, 0)
+            cible, = extract.extraire(lue).cibles
+            self.assertEqual(cible.compteurs["appels_outils"], 1)
+            self.assertEqual(cible.compteurs["echecs_outils"], 1)
+            self.assertEqual(cible.compteurs["tokens"], 150)
+            self.assertEqual(cible.signaux["commande_introuvable"], 1)
+            self.assertEqual(cible.signaux["agents_termines"], 1)
+            usage = Path(temp) / "usage.json"
+            usage.write_text('{"models":{"fusion":{"input_tokens":400,"output_tokens":100}}}', encoding="utf-8")
+            self.assertEqual(copilot_format.tokens_usage(usage), 500)
+            usage.write_text('{"totalTokens": 777}', encoding="utf-8")
+            self.assertEqual(copilot_format.tokens_usage(usage), 777)
+
     def test_tour_outils_sans_texte_ne_cree_pas_de_fausse_reponse(self):
         with tempfile.TemporaryDirectory() as temp:
             racine = Path(temp)
@@ -328,11 +364,23 @@ class TestExtracteur(unittest.TestCase):
     def test_nettoyer(self):
         self.assertEqual(extract.nettoyer("Bearer abcdefghijklmnop"), "Bearer [secret]")
         self.assertEqual(extract.nettoyer("Basic dXNlcjpwYXNzMTIz"), "Basic [secret]")
+        self.assertEqual(extract.nettoyer("Authorization: Token mysecret12345"), "Authorization: [secret]")
+        self.assertEqual(extract.nettoyer("Authorization: Bearer abc123"), "Authorization: [secret]")
         self.assertEqual(extract.nettoyer("api_key: 12345678"), "api_key: [secret]")
         self.assertEqual(extract.nettoyer("client_secret=supersecret"), "client_secret=[secret]")
+        self.assertEqual(extract.nettoyer("GITHUB_TOKEN=mysecret12345"), "GITHUB_TOKEN=[secret]")
+        self.assertEqual(extract.nettoyer("DB_PASSWORD=hunter2"), "DB_PASSWORD=[secret]")
+        self.assertEqual(extract.nettoyer("OPENAI_API_KEY=mykey123456"), "OPENAI_API_KEY=[secret]")
+        self.assertEqual(extract.nettoyer("AWS_SECRET_ACCESS_KEY=secretval99"), "AWS_SECRET_ACCESS_KEY=[secret]")
+        self.assertEqual(extract.nettoyer('{"db_password": "hunter2"}'), '{"db_password": [secret]}')
+        self.assertEqual(extract.nettoyer("https://mysecret123@internal-git/repo"), "https://[identifiants]@internal-git/repo")
         self.assertEqual(extract.nettoyer("ASIAABCDEFGHIJKLMNOP"), "[secret]")
+        self.assertEqual(extract.nettoyer("glpat-abcdefghijklmnopqrst"), "[secret]")
+        self.assertEqual(extract.nettoyer("npm_abcdefghijklmnopqrst"), "[secret]")
         self.assertEqual(extract.nettoyer("/mnt/c/Users/alice/code/app.py"), "~/code/app.py")
         self.assertEqual(extract.nettoyer(r"\\wsl.localhost\Ubuntu\home\alice\projet"), r"~\projet")
+        self.assertEqual(extract.nettoyer("//wsl.localhost/Ubuntu/home/alice/projet"), "~/projet")
+        self.assertEqual(extract.nettoyer("C:/Users/alice/code/app.py"), "~/code/app.py")
         self.assertIn("[cle_privee]", extract.nettoyer("-----BEGIN RSA PRIVATE KEY-----\nabc\n-----END RSA PRIVATE KEY-----"))
         self.assertEqual(len(extract.nettoyer("mot " * 300)), extract.LONGUEUR_EXTRAIT)
         self.assertEqual(extract.nettoyer("x" * 1000), "[valeur_longue]")

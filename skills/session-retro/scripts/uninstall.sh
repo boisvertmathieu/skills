@@ -66,7 +66,12 @@ rm -f "$CONFIG_DIR/installation"
 
 # --- Données locales
 if [ "$PURGER" -eq 1 ]; then
-  rm -rf "$CONFIG_DIR" "$ETAT_DIR"
+  for cible_purge in "$CONFIG_DIR" "$ETAT_DIR"; do
+    case "$cible_purge" in
+      ""|"/"|"$HOME"|"$HOME/") echo "avertissement : chemin non purgé par sécurité : $cible_purge" >&2 ;;
+      *) rm -rf "$cible_purge" ;;
+    esac
+  done
   info "configuration, clé HMAC, état et file d'export supprimés"
 else
   info "conservés : $CONFIG_DIR (configuration, clé HMAC) et $ETAT_DIR (état, file). --purger pour tout supprimer."

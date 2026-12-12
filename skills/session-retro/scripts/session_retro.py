@@ -31,10 +31,12 @@ except ImportError:  # Windows : délégation vers WSL avant toute pose de verro
 import json
 import os
 import re
+import secrets
 import shutil
 import subprocess
 import sys
 import uuid
+from collections import Counter
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
@@ -65,46 +67,85 @@ def journal(message: str) -> None:
     print(message, file=sys.stderr)
 
 
+_VARS_CHEMIN_WSL = frozenset({
+    "SESSION_RETRO_CONFIG",
+    "SESSION_RETRO_STATE_DIR",
+    "SESSION_RETRO_COPILOT_HOME",
+    "SESSION_RETRO_COPILOT_BIN",
+    "SESSION_RETRO_HMAC_KEY_FILE",
+    "SESSION_RETRO_OTLP_HEADERS_FILE",
+    "SESSION_RETRO_OTLP_CA_FILE",
+    "SESSION_RETRO_NOMS_AUTORISES_FILE",
+})
+_MOTIF_UNC_WSL = re.compile(r"^(?:\\\\|//)wsl(?:\.localhost|\$)[\\/]([^\\/]+)([\\/].*)$", re.I)
+_MOTIF_LECTEUR_WIN = re.compile(r"^([A-Za-z]):[\\/](.*)$")
+
+
+def _est_chemin_windows(valeur: str) -> bool:
+    return bool(_MOTIF_LECTEUR_WIN.match(valeur) or _MOTIF_UNC_WSL.match(valeur))
+
+
+def _distro_depuis_unc(chemin: Path) -> str:
+    m = _MOTIF_UNC_WSL.match(str(chemin))
+    return m.group(1) if m else ""
+
+
 def _chemin_windows_vers_wsl(chemin: Path, distro: str = "") -> str:
     """Convertit un chemin Windows en chemin WSL (via wslpath, sinon repli /mnt/<lecteur>)."""
     brut = str(chemin)
-    unc = re.match(r"^(?:\\\\|//)wsl(?:\.localhost|\$)[\\/][^\\/]+([\\/].*)$", brut, re.I)
+    unc = _MOTIF_UNC_WSL.match(brut)
     if unc:
-        return unc.group(1).replace("\\", "/")
+        return unc.group(2).replace("\\", "/")
     commande = ["wsl.exe", *(["-d", distro] if distro else []), "--", "wslpath", "-a", brut]
     try:
-        res = subprocess.run(commande, capture_output=True, text=True, timeout=10, check=False)
+        res = subprocess.run(
+            commande, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=10, check=False,
+        )
         if res.returncode == 0 and res.stdout.strip():
             return res.stdout.strip()
     except (OSError, subprocess.SubprocessError):
         pass
-    lecteur = re.match(r"^([A-Za-z]):[\\/](.*)$", brut)
+    lecteur = _MOTIF_LECTEUR_WIN.match(brut)
     if lecteur:
         return f"/mnt/{lecteur.group(1).lower()}/{lecteur.group(2).replace(chr(92), '/')}"
     return brut.replace("\\", "/")
 
 
-def _env_vers_wsl(env: Dict[str, str]) -> Dict[str, str]:
+def _env_vers_wsl(env: Dict[str, str], distro: str = "") -> Dict[str, str]:
     """Transmet uniquement les variables SESSION_RETRO_* (hors WSL_DISTRO) via WSLENV."""
     sortie = dict(env)
-    existantes = [e for e in sortie.get("WSLENV", "").split(":") if e]
+    existantes = [
+        e for e in sortie.get("WSLENV", "").split(":")
+        if e and not e.split("/", 1)[0].startswith(("OTEL_", "COPILOT_OTEL_"))
+    ]
     noms_existants = {e.split("/", 1)[0] for e in existantes}
     for cle in sorted(sortie):
-        if cle.startswith("SESSION_RETRO_") and cle != "SESSION_RETRO_WSL_DISTRO" and cle not in noms_existants:
-            existantes.append(cle)
-            noms_existants.add(cle)
+        if cle.startswith("SESSION_RETRO_") and cle != "SESSION_RETRO_WSL_DISTRO":
+            if cle in _VARS_CHEMIN_WSL and _est_chemin_windows(sortie[cle]):
+                sortie[cle] = _chemin_windows_vers_wsl(Path(sortie[cle]), distro)
+            if cle not in noms_existants:
+                existantes.append(cle)
+                noms_existants.add(cle)
     if existantes:
         sortie["WSLENV"] = ":".join(existantes)
+    elif "WSLENV" in sortie:
+        del sortie["WSLENV"]
     return sortie
 
 
 def _deleguer_wsl(argv: List[str], script: Optional[Path] = None, distro: Optional[str] = None) -> int:
     """Exécute session_retro.py dans WSL afin d'utiliser la session GitHub Copilot de l'utilisateur."""
-    distribution = distro if distro is not None else os.environ.get("SESSION_RETRO_WSL_DISTRO", "").strip()
-    cible = _chemin_windows_vers_wsl((script or Path(__file__)).resolve(), distribution)
-    commande = ["wsl.exe", *(["-d", distribution] if distribution else []), "--", "python3", cible, *argv]
+    script_resolu = (script or Path(__file__)).resolve()
+    distribution = (
+        distro if distro is not None else os.environ.get("SESSION_RETRO_WSL_DISTRO", "").strip()
+    ) or _distro_depuis_unc(script_resolu)
+    if distribution.startswith("-"):
+        journal("SESSION_RETRO_WSL_DISTRO invalide.")
+        return CODE_CONFIG
+    cible = _chemin_windows_vers_wsl(script_resolu, distribution)
+    commande = ["wsl.exe", *(["-d", distribution] if distribution else []), "--", "python3", "-X", "utf8", cible, *argv]
     try:
-        resultat = subprocess.run(commande, env=_env_vers_wsl(dict(os.environ)), check=False)
+        resultat = subprocess.run(commande, env=_env_vers_wsl(dict(os.environ), distribution), check=False)
         return resultat.returncode
     except FileNotFoundError:
         journal("wsl.exe introuvable : exécutez session-retro dans WSL.")
@@ -147,9 +188,11 @@ class Execution:
         *,
         heures: Optional[int] = None,
         inclure_analysees: bool = False,
+        rapport: bool = False,
     ):
         self.cfg = cfg
         self.dry_run = dry_run
+        self.rapport = rapport
         self.max_sessions = max_sessions
         self.max_tokens = max_tokens
         self.heures = heures
@@ -157,10 +200,17 @@ class Execution:
         self.etat = Etat(cfg.dossier_etat)
         self.file = otlp.File(cfg.dossier_etat / "file")
         self.travail = cfg.dossier_etat / "travail"
+        self._travail_resolu = self.travail.resolve()
         self.racine = copilot_format.racine_copilot(cfg.texte("SESSION_RETRO_COPILOT_HOME"))
         self.noms_autorises = set(cfg.noms_autorises()) | set(copilot_format.AGENTS_INTEGRES) | set(copilot_format.SKILLS_INTEGRES)
         self.schema = schema_avec_noms(charger_schema(), self.noms_autorises)
-        self.pseudo = Pseudonymiseur(lire_cle(cfg.chemin("SESSION_RETRO_HMAC_KEY_FILE")))
+        chemin_cle = cfg.chemin("SESSION_RETRO_HMAC_KEY_FILE")
+        if rapport and not chemin_cle.exists():
+            # --rapport reste strictement local et n'exporte jamais en OTLP.
+            cle = secrets.token_bytes(32)
+        else:
+            cle = lire_cle(chemin_cle)
+        self.pseudo = Pseudonymiseur(cle)
         self.id_dev = self.pseudo.dev(identifiant_dev(cfg.texte("SESSION_RETRO_DEV_ID_SOURCE")))
         self.bilan: Dict[str, int] = {
             "sessions_lues": 0, "sessions_analysees": 0, "sessions_sans_cible": 0, "sessions_en_echec": 0,
@@ -171,6 +221,8 @@ class Execution:
         }
         self.findings_dry_run: List[Dict[str, Any]] = []
         self.constats_locaux: List[Dict[str, Any]] = []
+        self.cibles_vues: Dict[Tuple[str, str], int] = {}
+        self.sessions_deja_analysees: int = 0
 
     def _limite_fenetre(self) -> datetime:
         if self.heures is not None:
@@ -184,16 +236,21 @@ class Execution:
             return [s for s in sessions if s.identifiant == forcer]
         limite = self._limite_fenetre()
         max_tentatives = self.cfg.entier("SESSION_RETRO_MAX_TENTATIVES_ANALYSE")
-        retenues = [
-            s for s in sessions
-            if not self.etat.est_analyse(s.identifiant)
-            and (self.inclure_analysees or self.etat.a_traiter(s.identifiant, max_tentatives))
-            and (s.derniere_modification is None or s.derniere_modification >= limite)
-        ]
+        self.sessions_deja_analysees = 0
+        retenues: List[SessionDisque] = []
+        for s in sessions:
+            if self.etat.est_analyse(s.identifiant):
+                continue
+            if s.derniere_modification is not None and s.derniere_modification < limite:
+                continue
+            if not self.inclure_analysees and not self.etat.a_traiter(s.identifiant, max_tentatives):
+                self.sessions_deja_analysees += 1
+                continue
+            retenues.append(s)
         retenues.sort(key=lambda s: (s.derniere_modification or maintenant(), s.identifiant))
         # L'appel en panne reste admissible, mais ne bloque pas les autres à chaque passage.
         apres = self.etat.donnees["reprendre_apres"]
-        if apres and not self.dry_run and self.max_sessions > 0:
+        if apres and not self.dry_run and self.max_sessions > 0 and self.heures is None:
             self.etat.donnees["reprendre_apres"] = None
             for i, session in enumerate(retenues):
                 if session.identifiant == apres:
@@ -212,7 +269,7 @@ class Execution:
         if not repertoire:
             return False
         try:
-            Path(repertoire).resolve().relative_to(self.travail.resolve())
+            Path(repertoire).resolve().relative_to(self._travail_resolu)
             return True
         except (OSError, ValueError, RuntimeError):
             return False
@@ -245,7 +302,7 @@ class Execution:
             "suggestions": list(brut["suggestions"]),
             "severite": brut["severite"],
             "confiance": round(float(brut["confiance"]), 2),
-            "compteurs": {k: int(cible.compteurs[k]) for k in extract.COMPTEURS},
+            "compteurs": {k: min(1_000_000_000, max(0, int(cible.compteurs[k]))) for k in extract.COMPTEURS},
         }
 
     # --- analyse
@@ -328,7 +385,7 @@ class Execution:
                 # leurs tentatives ni répéter un appel voué à l'échec pour chacune.
                 self.bilan["erreurs_copilot"] += 1
                 self.bilan["sessions_reportees"] += 1
-                if exc.lance and not self.dry_run and not forcer:
+                if exc.lance and not self.dry_run and not forcer and self.heures is None:
                     self.etat.donnees["reprendre_apres"] = lue.identifiant
                 journal(f"classification suspendue : {exc}. Session reportée, aucune tentative décomptée.")
                 break
@@ -357,6 +414,9 @@ class Execution:
             self.bilan["findings"] += len(findings)
             if self.dry_run:
                 self.findings_dry_run.extend(findings)
+                for cible in extraction.cibles:
+                    cle_cible = (cible.type, cible.nom)
+                    self.cibles_vues[cle_cible] = self.cibles_vues.get(cle_cible, 0) + 1
                 par_ref = {c.ref: c for c in extraction.cibles}
                 for ref, finding in resultats:
                     cible = par_ref[ref]
@@ -538,6 +598,11 @@ def formater_rapport_local(execution: Execution, heures: Optional[int], session_
         f"- Sessions lues : {bilan['sessions_lues']} | analysées : {bilan['sessions_analysees']} | sans cible : {bilan['sessions_sans_cible']} | en cours : {bilan['sessions_en_cours']} | reportées : {bilan['sessions_reportees']} | rejetées : {bilan['sessions_en_echec']}",
         f"- Constats validés : {bilan['findings']} (erreurs : {sum(1 for c in execution.constats_locaux if c['categorie'] == 'erreur')}, améliorations : {sum(1 for c in execution.constats_locaux if c['categorie'] == 'amelioration')}, bons coups : {sum(1 for c in execution.constats_locaux if c['categorie'] == 'bon_coup')})",
     ]
+    if execution.sessions_deja_analysees > 0:
+        lignes.append(
+            f"- Sessions déjà traitées sur la période : {execution.sessions_deja_analysees} ignorée(s) "
+            "(ajoutez `--inclure-analysees` pour les inclure dans le rapport local)."
+        )
     if bilan["sessions_en_cours"] > 0:
         lignes.append(
             f"- Sessions en cours : {bilan['sessions_en_cours']} ignorée(s) "
@@ -549,17 +614,39 @@ def formater_rapport_local(execution: Execution, heures: Optional[int], session_
     if not execution.constats_locaux:
         lignes.append("")
         lignes.append("Aucun constat validé sur la période sélectionnée.")
+        if execution.cibles_vues:
+            vues = ", ".join(
+                f"{t} `{' '.join(n.split()).replace('`', chr(39))}` ({nb} session(s))"
+                for (t, n), nb in sorted(execution.cibles_vues.items())
+            )
+            lignes.append(f"- Cibles analysées sans constat notable : {vues}")
         return "\n".join(lignes)
 
     par_cible: Dict[Tuple[str, str], List[Dict[str, Any]]] = {}
+    actions_correctives: Counter = Counter()
+    cibles_par_action: Dict[str, List[str]] = {}
     for constat in execution.constats_locaux:
         par_cible.setdefault((constat["cible_type"], constat["cible_nom"]), []).append(constat)
+        if constat["categorie"] in ("erreur", "amelioration"):
+            nom_affiche = f"{constat['cible_type']}:{' '.join(constat['cible_nom'].split()).replace('`', chr(39))}"
+            for code in constat["suggestions"]:
+                actions_correctives[code] += 1
+                if nom_affiche not in cibles_par_action.setdefault(code, []):
+                    cibles_par_action[code].append(nom_affiche)
+
+    if actions_correctives:
+        lignes.append("")
+        lignes.append("## Synthèse des actions prioritaires")
+        for code, nb in actions_correctives.most_common():
+            sens = f" — {catalogue[code]}" if code in catalogue else ""
+            concernees = ", ".join(f"`{c}`" for c in sorted(cibles_par_action[code]))
+            lignes.append(f"- `{code}` ({nb}x, {concernees}){sens}")
 
     for (type_cible, nom_cible), elements in sorted(
         par_cible.items(),
         key=lambda kv: (min(ordre_cat[x["categorie"]] for x in kv[1]), min(ordre_sev[x["severite"]] for x in kv[1]), kv[0]),
     ):
-        nom_propre = " ".join(nom_cible.split())
+        nom_propre = " ".join(nom_cible.split()).replace("`", "'")
         lignes.append("")
         lignes.append(f"## {type_cible} `{nom_propre}` ({len(elements)} constat(s))")
         elements.sort(key=lambda x: (ordre_cat[x["categorie"]], ordre_sev[x["severite"]], -x["confiance"], x["date_session"]))
@@ -575,11 +662,20 @@ def formater_rapport_local(execution: Execution, heures: Optional[int], session_
             lignes.append(
                 f"  - Compteurs : invocations={cpt['invocations']}, outils={cpt['appels_outils']}, "
                 f"echecs_outils={cpt['echecs_outils']}, refus_permission={cpt['refus_permission']}, "
-                f"interruptions={cpt['interruptions']}, erreurs={cpt['erreurs']}, duree_s={cpt['duree_s']}, tokens={cpt['tokens']}"
+                f"messages_utilisateur={cpt['messages_utilisateur']}, interruptions={cpt['interruptions']}, "
+                f"erreurs={cpt['erreurs']}, duree_s={cpt['duree_s']}, tokens={cpt['tokens']}"
             )
             if c["signaux"]:
                 sig = ", ".join(f"{k}={v}" for k, v in sorted(c["signaux"].items()))
                 lignes.append(f"  - Signaux locaux : {sig}")
+    sans_constat = sorted(set(execution.cibles_vues) - set(par_cible))
+    if sans_constat:
+        lignes.append("")
+        vues = ", ".join(
+            f"{t} `{' '.join(n.split()).replace('`', chr(39))}` ({execution.cibles_vues[(t, n)]} session(s))"
+            for t, n in sans_constat
+        )
+        lignes.append(f"Cibles analysées sans constat notable : {vues}")
     return "\n".join(lignes)
 
 
@@ -676,6 +772,18 @@ def main(argv: Optional[List[str]] = None) -> int:
     if args.heures is None and args.session is None and cfg.entier("SESSION_RETRO_LOOKBACK_DAYS") < 1:
         journal("SESSION_RETRO_LOOKBACK_DAYS doit être strictement positif.")
         return CODE_CONFIG
+    max_sessions = args.max_sessions if args.max_sessions is not None else cfg.entier("SESSION_RETRO_MAX_SESSIONS")
+    max_tokens = args.max_tokens if args.max_tokens is not None else cfg.entier("SESSION_RETRO_MAX_TOKENS_RUN")
+    if max_sessions < 0 or max_tokens < 0:
+        journal("SESSION_RETRO_MAX_SESSIONS et SESSION_RETRO_MAX_TOKENS_RUN doivent être positifs ou nuls.")
+        return CODE_CONFIG
+    if cfg.entier("SESSION_RETRO_IDLE_HOURS") < 0:
+        journal("SESSION_RETRO_IDLE_HOURS doit être positif ou nul.")
+        return CODE_CONFIG
+    if (cfg.entier("SESSION_RETRO_LLM_TIMEOUT_S") < 1 or cfg.entier("SESSION_RETRO_OTLP_TIMEOUT_S") < 1
+            or cfg.entier("SESSION_RETRO_MAX_TENTATIVES_ANALYSE") < 1 or cfg.entier("SESSION_RETRO_MAX_TOKENS_SESSION") < 1):
+        journal("les délais, tentatives et plafond de résumé doivent être strictement positifs.")
+        return CODE_CONFIG
 
     mode_local = args.dry_run or args.rapport
     with Verrou(cfg.dossier_etat / "session-retro.lock") as acquis:
@@ -685,10 +793,11 @@ def main(argv: Optional[List[str]] = None) -> int:
         try:
             execution = Execution(
                 cfg, mode_local,
-                args.max_sessions if args.max_sessions is not None else cfg.entier("SESSION_RETRO_MAX_SESSIONS"),
-                args.max_tokens if args.max_tokens is not None else cfg.entier("SESSION_RETRO_MAX_TOKENS_RUN"),
+                max_sessions,
+                max_tokens,
                 heures=args.heures,
                 inclure_analysees=args.inclure_analysees,
+                rapport=args.rapport,
             )
         except ErreurCle as exc:
             journal(f"{exc} — lancez scripts/install.sh pour créer la configuration.")
@@ -714,16 +823,15 @@ def main(argv: Optional[List[str]] = None) -> int:
                 resultat = execution.vider_file() or resultat
             execution.noter_purge(execution.file.limiter(max_fichiers), "plafond de fichiers")
 
-        if mode_local:
+        if args.rapport:
+            print(formater_rapport_local(execution, args.heures, args.session))
+        elif args.dry_run:
             charge = otlp.charge_logs(execution.findings_dry_run, cfg.texte("SESSION_RETRO_SERVICE_NAME"), configuration.VERSION)
             erreurs = otlp.verifier_charge(charge, execution.schema)
             if erreurs:
                 journal("charge non conforme : " + erreurs[0])
                 return CODE_FUITE
-            if args.rapport:
-                print(formater_rapport_local(execution, args.heures, args.session))
-            else:
-                print(json.dumps(charge, ensure_ascii=False, indent=2))
+            print(json.dumps(charge, ensure_ascii=False, indent=2))
         execution.etat.donnees["derniere_execution"] = {"le": iso(maintenant()), "dry_run": mode_local, "bilan": execution.bilan}
         execution.etat.purger()
         execution.etat.sauvegarder()

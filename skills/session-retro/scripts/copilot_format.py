@@ -156,7 +156,7 @@ def lister_sessions(racine: Path) -> List[SessionDisque]:
 
 def _evenements(journal: Path) -> Iterator[Tuple[Optional[Dict[str, Any]], bool]]:
     """(événement, lisible) pour chaque ligne non vide du journal."""
-    with open(journal, encoding="utf-8", errors="replace") as fichier:
+    with open(journal, encoding="utf-8-sig", errors="replace") as fichier:
         for ligne in fichier:
             ligne = ligne.strip()
             if not ligne:
@@ -185,6 +185,14 @@ def _texte_erreur(valeur: Any) -> str:
         return _texte(valeur)
     if isinstance(valeur, dict):
         return _texte(valeur.get("message")) or _texte(valeur.get("code"))
+    return ""
+
+
+def _texte_resultat_echec(valeur: Any) -> str:
+    if isinstance(valeur, str):
+        return _texte(valeur)
+    if isinstance(valeur, dict):
+        return _texte(valeur.get("content")) or _texte(valeur.get("detailedContent")) or _texte_erreur(valeur.get("error"))
     return ""
 
 
@@ -252,7 +260,12 @@ def lire_session(session: SessionDisque, racine: Path, extraits: bool = False) -
         terminee = type_ == "session.shutdown"
         donnees = evenement.get("data") if isinstance(evenement.get("data"), dict) else {}
         horodatage = lire_date(evenement.get("timestamp"))
-        agent = _id_non_vide(evenement.get("agentId")) or _id_non_vide(donnees.get("parentToolCallId"))
+        agent = (
+            _id_non_vide(evenement.get("agentId"))
+            or _id_non_vide(evenement.get("subagentRunId"))
+            or _id_non_vide(donnees.get("parentToolCallId"))
+            or (None if isinstance(type_, str) and type_.startswith("subagent.") else _id_non_vide(donnees.get("subagentRunId")))
+        )
         if horodatage:
             if premier_horodatage is None or horodatage < premier_horodatage:
                 premier_horodatage = horodatage
@@ -292,7 +305,7 @@ def lire_session(session: SessionDisque, racine: Path, extraits: bool = False) -
                     declenchement=_DECLENCHEMENT.get(str(donnees.get("trigger")), "inconnu"),
                 )
         elif type_ == "subagent.started":
-            instance = _texte(donnees.get("agentId"))
+            instance = _texte(donnees.get("agentId")) or _texte(donnees.get("subagentRunId"))
             ajouter(
                 "agent_debut",
                 nom=_texte(donnees.get("agentName")) or _texte(donnees.get("agentType")),
@@ -300,7 +313,7 @@ def lire_session(session: SessionDisque, racine: Path, extraits: bool = False) -
                 instance=instance,
             )
         elif type_ in ("subagent.completed", "subagent.failed"):
-            instance = _texte(donnees.get("agentId"))
+            instance = _texte(donnees.get("agentId")) or _texte(donnees.get("subagentRunId"))
             ajouter(
                 "agent_fin",
                 nom=_texte(donnees.get("agentName")) or _texte(donnees.get("agentType")),
@@ -324,16 +337,23 @@ def lire_session(session: SessionDisque, racine: Path, extraits: bool = False) -
                 outils_en_cours[appel] = ajouter(
                     "outil", nom=_texte(donnees.get("toolName")), appel=appel, rang_debut=rang, succes=None, texte="",
                 )
-        elif type_ == "tool.execution_complete":
+        elif type_ in ("tool.execution_complete", "tool.execution_end"):
             appel = _texte(donnees.get("toolCallId"))
+            nom_outil = _texte(donnees.get("toolName"))
             outil = outils_en_cours.pop(appel, None)
             if outil is None:
-                outil = ajouter("outil", nom=_texte(donnees.get("toolName")), appel=appel)
+                outil = ajouter("outil", nom=nom_outil, appel=appel)
+            elif nom_outil and not outil.champs.get("nom"):
+                outil.champs["nom"] = nom_outil
             outil.agent = outil.agent or agent
+            succes = donnees.get("success") if isinstance(donnees.get("success"), bool) else None
+            texte_err = _texte_erreur(donnees.get("error"))
+            if not texte_err and succes is False:
+                texte_err = _texte_resultat_echec(donnees.get("result"))
             outil.champs.update(
                 rang_fin=rang,
-                succes=donnees.get("success") if isinstance(donnees.get("success"), bool) else None,
-                texte=_texte_erreur(donnees.get("error")),
+                succes=succes,
+                texte=texte_err,
             )
         elif type_ == "permission.completed":
             resultat = donnees.get("result") if isinstance(donnees.get("result"), dict) else {}
@@ -347,8 +367,8 @@ def lire_session(session: SessionDisque, racine: Path, extraits: bool = False) -
         elif type_ == "session.error":
             ajouter("erreur", texte=_texte(donnees.get("message")) or _texte_erreur(donnees.get("error")))
         elif type_ == "assistant.usage":
-            total = (_entier(donnees.get("inputTokens")) or 0) + (_entier(donnees.get("outputTokens")) or 0)
-            ajouter("usage", tokens=total)
+            total = _tokens_dict(donnees)
+            ajouter("usage", tokens=total if total is not None else 0)
         elif type_ == "session.compaction_complete":
             ajouter("compaction")
 
@@ -374,7 +394,7 @@ def serveurs_mcp(racine: Path) -> List[str]:
     """Noms des serveurs MCP configurés par l'utilisateur, pour les désactiver pendant l'analyse."""
     chemin = racine / "mcp-config.json"
     try:
-        contenu = json.loads(chemin.read_text(encoding="utf-8"))
+        contenu = json.loads(chemin.read_text(encoding="utf-8-sig"))
     except (OSError, ValueError):
         return []
     serveurs = contenu.get("mcpServers") if isinstance(contenu, dict) else None
@@ -388,11 +408,14 @@ def arguments_analyse(
     identifiant_session: str,
     repertoire_travail: Path,
     fichier_usage: Path,
+    *,
+    option_fusion: str = "--fusion-tier",
 ) -> List[str]:
     """Options de `copilot -p` pour une analyse sans outil, sans MCP et sans synchronisation.
 
     Toutes ces options figurent dans `copilot --help` 1.0.124, sauf --fusion-tier,
-    présente dans le code mais absente de l'aide (À VALIDER).
+    présente dans le code mais absente de l'aide (À VALIDER ; repli sur --effort
+    géré par llm.py si la version du CLI ne reconnaît pas --fusion-tier).
     """
     arguments = [
         "--silent",
@@ -410,7 +433,7 @@ def arguments_analyse(
     if modele:
         arguments += ["--model", modele]
     if modele == "fusion" and niveau_fusion:
-        arguments += ["--fusion-tier", niveau_fusion]
+        arguments += [option_fusion, niveau_fusion]
     for nom in serveurs_mcp(racine):
         arguments += ["--disable-mcp-server", nom]
     for outil in OUTILS_INTEGRES:
@@ -418,6 +441,18 @@ def arguments_analyse(
     for famille in FAMILLES_PERMISSION:
         arguments.append(f"--deny-tool={famille}")
     return arguments
+
+
+def _tokens_dict(noeud: Dict[str, Any]) -> Optional[int]:
+    for paires in (("inputTokens", "outputTokens"), ("input_tokens", "output_tokens")):
+        valeurs = [_entier(noeud.get(c)) for c in paires]
+        if any(v is not None for v in valeurs):
+            return sum(v for v in valeurs if v is not None)
+    for cle in ("totalTokens", "total_tokens"):
+        valeur = _entier(noeud.get(cle))
+        if valeur is not None:
+            return valeur
+    return None
 
 
 def tokens_usage(fichier_usage: Path) -> Optional[int]:
@@ -428,18 +463,15 @@ def tokens_usage(fichier_usage: Path) -> Optional[int]:
     grande somme parmi les sous-arbres de premier niveau.
     """
     try:
-        contenu = json.loads(fichier_usage.read_text(encoding="utf-8"))
+        contenu = json.loads(fichier_usage.read_text(encoding="utf-8-sig"))
     except (OSError, ValueError):
         return None
 
-    def nombre(valeur: Any) -> Optional[int]:
-        return _entier(valeur)
-
     def somme(noeud: Any) -> Optional[int]:
         if isinstance(noeud, dict):
-            direct = [nombre(noeud.get(c)) for c in ("inputTokens", "outputTokens")]
-            if any(v is not None for v in direct):
-                return sum(v for v in direct if v is not None)
+            direct = _tokens_dict(noeud)
+            if direct is not None:
+                return direct
             sous = [somme(v) for v in noeud.values()]
         elif isinstance(noeud, list):
             sous = [somme(v) for v in noeud]
@@ -450,9 +482,9 @@ def tokens_usage(fichier_usage: Path) -> Optional[int]:
 
     if not isinstance(contenu, dict):
         return None
-    direct = [nombre(contenu.get(c)) for c in ("inputTokens", "outputTokens")]
-    if any(v is not None for v in direct):
-        return sum(v for v in direct if v is not None)
+    direct = _tokens_dict(contenu)
+    if direct is not None:
+        return direct
     candidats = [somme(v) for v in contenu.values()]
     candidats = [v for v in candidats if v is not None]
     return max(candidats) if candidats else None

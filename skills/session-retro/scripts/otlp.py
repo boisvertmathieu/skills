@@ -233,13 +233,16 @@ def envoyer(
     client = urllib.request.build_opener(proxy, _SansRedirection(), urllib.request.HTTPSHandler(context=contexte))
     en_tetes = {"Content-Type": "application/json", "User-Agent": "session-retro"}
     en_tetes.update(entetes)
-    if compression == "gzip":
+    if compression.strip().lower() == "gzip":
         corps = gzip.compress(corps)
         en_tetes["Content-Encoding"] = "gzip"
     dernier = "aucune tentative"
-    for essai in range(max(1, tentatives)):
+    nb_tentatives = max(1, tentatives)
+    prochaine_attente: Optional[float] = None
+    for essai in range(nb_tentatives):
         if essai:
-            attente(min(30.0, 2.0 ** (essai - 1)))
+            attente(prochaine_attente if prochaine_attente is not None else min(30.0, 2.0 ** (essai - 1)))
+            prochaine_attente = None
         requete = urllib.request.Request(url, data=corps, headers=en_tetes, method="POST")
         try:
             with client.open(requete, timeout=delai_s) as reponse:
@@ -275,9 +278,9 @@ def envoyer(
                 # 400/413 : cette charge est refusée et ne passera jamais.
                 # Autres 4xx (401, 403, 404, 415…) : configuration à corriger, la file attend.
                 return ResultatEnvoi(False, exc.code not in (400, 413), dernier)
-            delai = exc.headers.get("Retry-After") if exc.headers else None
-            if delai and delai.isdigit():
-                attente(min(30.0, float(delai)))
+            delai = (exc.headers.get("Retry-After") or "").strip() if exc.headers else ""
+            if delai and delai.isascii() and delai.isdigit():
+                prochaine_attente = min(30.0, float(delai))
         except (urllib.error.URLError, OSError, HTTPException, ValueError) as exc:
             dernier = f"réseau : {type(exc).__name__}"
     return ResultatEnvoi(False, True, dernier)

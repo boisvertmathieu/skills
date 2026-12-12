@@ -265,21 +265,68 @@ class TestIdempotence(TestAvecEnvironnement):
         self.assertEqual(len(self.appels_copilot()), 1)
         self.assertEqual(nb_logs(self.collecteur), 2)
 
-        # Après export normal, --rapport --heures 24 --inclure-analysees réanalyse localement sans OTLP.
+        # Après export normal, --rapport --heures 24 signale les sessions déjà traitées,
+        # et --inclure-analysees réanalyse localement sans OTLP.
+        rapport_vide = self.lancer("--rapport", "--heures", "24")
+        self.assertEqual(rapport_vide["code"], 0, rapport_vide["stderr"])
+        self.assertIn("--inclure-analysees", rapport_vide["stdout"])
         rapport = self.lancer("--rapport", "--heures", "24", "--inclure-analysees")
         self.assertEqual(rapport["code"], 0, rapport["stderr"])
         self.assertEqual(len(self.appels_copilot()), 2)
         self.assertEqual(nb_logs(self.collecteur), 2)
         self.assertIn("generateur-tests", rapport["stdout"])
+        self.assertIn("Synthèse des actions prioritaires", rapport["stdout"])
+        self.assertIn("messages_utilisateur=", rapport["stdout"])
         self.assertIn("24 dernières heures", rapport["stdout"])
+
+    def test_rapport_sans_cle_hmac_mais_refuse_cle_non_privee(self):
+        os.remove(self.env["SESSION_RETRO_HMAC_KEY_FILE"])
+        rapport = self.lancer("--rapport", "--session", SESSION_A)
+        self.assertEqual(rapport["code"], 0, rapport["stderr"])
+        self.assertIn("generateur-tests", rapport["stdout"])
+        self.assertEqual(self.collecteur.requetes, [])
+        # Si la clé existe mais est trop permissive, même --rapport échoue.
+        cle = self.config / "hmac.key"
+        cle.write_text("0123456789abcdef" * 4 + "\n", encoding="utf-8")
+        cle.chmod(0o644)
+        self.assertEqual(self.lancer("--rapport", "--session", SESSION_A)["code"], 2)
 
     def test_etat_corrompu_refuse_sans_ecrasement(self):
         self.etat.mkdir(parents=True, exist_ok=True)
         chemin = self.etat / "state.json"
-        chemin.write_text("{corrompu", encoding="utf-8")
-        self.assertEqual(self.lancer("--status")["code"], 2)
-        self.assertEqual(self.lancer()["code"], 2)
-        self.assertEqual(chemin.read_text(encoding="utf-8"), "{corrompu")
+        for contenu in ("{corrompu", '{"version": 1, "sessions": []}', '{"version": 99}'):
+            chemin.write_text(contenu, encoding="utf-8")
+            self.assertEqual(self.lancer("--status")["code"], 2, contenu)
+            self.assertEqual(self.lancer()["code"], 2, contenu)
+            self.assertEqual(chemin.read_text(encoding="utf-8"), contenu)
+
+    def test_bornes_configuration_invalides(self):
+        for var, val in (
+            ("SESSION_RETRO_LLM_TIMEOUT_S", "0"),
+            ("SESSION_RETRO_OTLP_TIMEOUT_S", "-1"),
+            ("SESSION_RETRO_IDLE_HOURS", "-1"),
+            ("SESSION_RETRO_MAX_TENTATIVES_ANALYSE", "0"),
+            ("SESSION_RETRO_MAX_TOKENS_SESSION", "0"),
+        ):
+            with mock.patch.dict(os.environ, {var: val}):
+                self.assertEqual(self.lancer("--dry-run")["code"], 2, (var, val))
+
+    def test_compteurs_extremes_bornes_au_schema(self):
+        journal = self.racine / "session-state" / SESSION_B / "events.jsonl"
+        evenements = [
+            {"type": "session.start", "timestamp": "1970-01-01T00:00:00Z", "data": {"startTime": "1970-01-01T00:00:00Z"}},
+            {"type": "skill.invoked", "timestamp": "1970-01-01T00:00:01Z", "data": {"name": "s"}},
+            {"type": "tool.execution_complete", "timestamp": "1970-01-01T00:00:02Z", "data": {"success": True}},
+            {"type": "assistant.message", "timestamp": "2026-12-12T10:00:00Z", "data": {"content": "ok"}},
+            {"type": "session.shutdown", "timestamp": "2026-12-12T10:00:01Z", "data": {"shutdownType": "routine"}},
+        ]
+        journal.write_text("\n".join(map(json.dumps, evenements)), encoding="utf-8")
+        resultat = self.lancer("--dry-run", "--session", SESSION_B)
+        self.assertEqual(resultat["code"], 0, resultat["stderr"])
+        logs = json.loads(resultat["stdout"])["resourceLogs"][0]["scopeLogs"][0]["logRecords"]
+        self.assertEqual(len(logs), 1)
+        attrs = {a["key"]: a["value"] for a in logs[0]["attributes"]}
+        self.assertEqual(attrs["session_retro.compteurs.duree_s"], {"intValue": "1000000000"})
 
 
 class TestEchecs(TestAvecEnvironnement):
@@ -327,6 +374,7 @@ class TestCopilotEnEchec(TestAvecEnvironnement):
         self.lancer("--dry-run")
         self.lancer("--session", SESSION_C)
         self.lancer("--max-sessions", "0")
+        self.lancer("--heures", "1")
         self.assertEqual(self.etat_json()["reprendre_apres"], SESSION_A)
         with mock.patch.dict(os.environ, FAKE_COPILOT_MODE="valide"):
             self.lancer("--max-sessions", "1")
@@ -375,6 +423,32 @@ class TestCopilotEnEchec(TestAvecEnvironnement):
             resolu3, env3 = llm._resoudre_binaire("faux-copilot-wsl", {"PATH": "/usr/bin:/bin"})
         self.assertEqual(resolu3, str(binaire))
         self.assertIn(str(dossier), env3["PATH"])
+        # Expansion ~ sur SESSION_RETRO_COPILOT_BIN et découverte de node voisin.
+        (dossier / "node").write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+        (dossier / "node").chmod(0o700)
+        with mock.patch.dict(os.environ, {"HOME": str(self.temp)}):
+            resolu4, env4 = llm._resoudre_binaire("~/bin-wsl/faux-copilot-wsl", {"PATH": "/nonexistent"})
+        self.assertEqual(resolu4, str(binaire))
+        self.assertIn(str(dossier), env4["PATH"])
+
+    def test_repli_automatique_fusion_tier_vers_effort(self):
+        binaire = self.temp / "copilot-effort"
+        binaire.write_text(
+            "#!/usr/bin/env python3\n"
+            "import json, sys\n"
+            "args = sys.argv[1:]\n"
+            "if '--fusion-tier' in args:\n"
+            "    print(\"error: unknown option '--fusion-tier'\", file=sys.stderr)\n"
+            "    sys.exit(1)\n"
+            "assert '--effort' in args and args[args.index('--effort') + 1] == 'high'\n"
+            "print(json.dumps({'version': '1.0', 'findings': []}))\n",
+            encoding="utf-8",
+        )
+        binaire.chmod(0o700)
+        with mock.patch.dict(os.environ, {"SESSION_RETRO_COPILOT_BIN": str(binaire)}):
+            resultat = self.lancer("--dry-run", "--session", SESSION_A)
+        self.assertEqual(resultat["code"], 0, resultat["stderr"])
+        self.assertEqual(self.etat_json()["derniere_execution"]["bilan"]["reponses_validees"], 1)
 
 
 class TestSansCle(TestAvecEnvironnement):

@@ -21,14 +21,14 @@ CARACTERES_PAR_TOKEN = 3.5
 
 # Indices fermés, déduits localement des erreurs. Jamais d'argument ou de message brut.
 _INDICES_ERREUR = (
-    ("commande_introuvable", re.compile(r"command not found|commande introuvable|is not recognized as .*command", re.I)),
+    ("commande_introuvable", re.compile(r"command not found|commande introuvable|is not recognized as .*command|no such executable|executable file not found", re.I)),
     ("acces_refuse", re.compile(r"permission denied|access denied|accès refusé|\bEACCES\b|\bEPERM\b", re.I)),
     ("fichier_absent", re.compile(r"no such file or directory|aucun fichier ou dossier|\bENOENT\b", re.I)),
     ("delai_depasse", re.compile(r"timed? out|timeout|délai dépassé|\bETIMEDOUT\b", re.I)),
-    ("option_invalide", re.compile(r"unknown option|unrecognized (?:option|arguments?)|invalid (?:option|argument|flag)|option inconnue", re.I)),
+    ("option_invalide", re.compile(r"unknown (?:option|flag)|unrecognized (?:option|arguments?)|unexpected argument|invalid (?:option|argument|flag)|option inconnue", re.I)),
     ("dependance_manquante", re.compile(r"no module named|cannot find module|module not found|import ?error|package .+ not found", re.I)),
     ("erreur_syntaxe", re.compile(r"syntax ?error|parse error|jsondecodeerror|invalid json|unexpected token|erreur de syntaxe", re.I)),
-    ("authentification_requise", re.compile(r"unauthorized|authentication failed|not logged in|invalid token|expired token|\b(?:401|403)\b", re.I)),
+    ("authentification_requise", re.compile(r"unauthorized|authentication failed|not logged in|invalid token|expired token|(?:HTTP(?:/[0-9.]+)?|status(?:\s+code)?)\s*[:=]?\s*(?:401|403)\b|\b403\s+forbidden\b", re.I)),
     ("erreur_reseau", re.compile(r"connection refused|\bECONNREFUSED\b|\bECONNRESET\b|could not resolve|name or service not known|\bENOTFOUND\b|certificate verify failed|network is unreachable", re.I)),
 )
 
@@ -37,25 +37,35 @@ _REMPLACEMENTS: List[Tuple["re.Pattern[str]", str]] = [
     (re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----.*?(?:-----END [A-Z ]*PRIVATE KEY-----|\Z)", re.S), "[cle_privee]"),
     (re.compile(r"\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})"), "[secret]"),
     (re.compile(r"\bsk-[A-Za-z0-9_-]{16,}"), "[secret]"),
+    (re.compile(r"\b(?:glpat|pypi)-[A-Za-z0-9_-]{16,}"), "[secret]"),
+    (re.compile(r"\b(?:npm|hf)_[A-Za-z0-9_-]{16,}"), "[secret]"),
+    (re.compile(r"\bAIza[0-9A-Za-z_-]{35}\b"), "[secret]"),
     (re.compile(r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b"), "[secret]"),
     (re.compile(r"\bxox[abposr]-[A-Za-z0-9-]{10,}"), "[secret]"),
     (re.compile(r"\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}"), "[jeton]"),
+    (
+        re.compile(
+            r'''(?i)\b(authorization["']?\s*[:=]\s*)'''
+            r'''(?:(?:bearer|basic|token|digest|apikey)\s+)?(?:"[^"]*"|'[^']*'|\S+)'''
+        ),
+        r"\1[secret]",
+    ),
     (re.compile(r"(?i)\b(bearer|basic)\s+[A-Za-z0-9._~+/=-]{8,}"), r"\1 [secret]"),
     (
         re.compile(
-            r'''(?i)\b(password|passwd|pwd|secret|token|(?:api|access|account|private)[_-]?key|'''
-            r'''client[_-]?secret|x-api-key|authorization|mot[_ ]de[_ ]passe)'''
+            r'''(?i)((?:[A-Za-z0-9_-]*[_-])?(?:password|passwd|pwd|secret|token|(?:api|access|account|private)[_-]?key|'''
+            r'''client[_-]?secret|x-api-key|mot[_ ]de[_ ]passe))'''
             r'''(["']?\s*[:=]\s*)(?:"[^"]*"|'[^']*'|\S+)'''
         ),
         r"\1\2[secret]",
     ),
-    (re.compile(r"\b([A-Za-z][A-Za-z0-9+.-]*://)[^/\s:@]+:[^/\s@]+@"), r"\1[identifiants]@"),
+    (re.compile(r"\b([A-Za-z][A-Za-z0-9+.-]*://)[^/\s@]+@"), r"\1[identifiants]@"),
     (re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}"), "[courriel]"),
     (re.compile(r"\b[A-Za-z0-9+/_=-]{40,}\b"), "[valeur_longue]"),
     (re.compile(r"(?i)/mnt/[a-z]/Users/[^/\s]+"), "~"),
-    (re.compile(r"(?i)(?:\\|/){2}wsl(?:\.localhost|\$)\\[^\\\s]+\\home\\[^\\\s]+"), "~"),
+    (re.compile(r"(?i)(?:\\|/){2}wsl(?:\.localhost|\$)(?:\\|/)[^\\/\s]+(?:\\|/)home(?:\\|/)[^\\/\s]+"), "~"),
+    (re.compile(r"(?i)\b[A-Z]:(?:\\|/)Users(?:\\|/)[^\\/\s]+"), "~"),
     (re.compile(r"(?:/home|/Users)/[^/\s]+"), "~"),
-    (re.compile(r"(?i)\b[A-Z]:\\Users\\[^\\\s]+"), "~"),
 ]
 
 
@@ -174,6 +184,7 @@ def _occurrences(session: SessionLue) -> Tuple[List[_Occurrence], int]:
             continue
         if fait.genre in ("agent_selection", "agent_deselection"):
             fermer_skill("", fait)
+            termines.clear()
             if "" in agents:
                 agents.pop("").fin = fait
             if fait.genre == "agent_selection" and fait.get("nom"):
@@ -216,10 +227,10 @@ def _occurrences(session: SessionLue) -> Tuple[List[_Occurrence], int]:
             if len(termines) == 1:
                 termines[0].reaction = fait
             termines.clear()
-            for occ in skills.values():
+            if "" in skills:
+                occ = skills.pop("")
                 occ.fin = fait
                 occ.faits.append(fait)
-            skills.clear()
             if "" in agents:
                 agents[""].faits.append(fait)
             continue
@@ -240,6 +251,8 @@ def _occurrences(session: SessionLue) -> Tuple[List[_Occurrence], int]:
                 contexte = "?" + fait.agent
         if fait.genre == "skill":
             fermer_skill(contexte, fait)
+            if contexte == "":
+                termines.clear()
             skills[contexte] = ouvrir(fait, "skill", fait.get("origine", "inconnue"), fait.get("declenchement", "inconnu"))
         else:
             if contexte in agents:
@@ -256,8 +269,13 @@ def _mesurer(occ: _Occurrence, debut: Optional[datetime], outils: Dict[str, str]
     def signal(nom: str) -> None:
         signaux[nom] = signaux.get(nom, 0) + 1
 
+    dernier_t = _secondes(debut, occ.debut.horodatage)
+
     def noter(fait: Fait, genre: str, texte: bool = False, **details: Any) -> None:
-        entree = {"t": _secondes(debut, fait.horodatage), "e": genre, **details}
+        nonlocal dernier_t
+        t = _secondes(debut, fait.horodatage) if fait.horodatage is not None else dernier_t
+        dernier_t = t
+        entree = {"t": t, "e": genre, **details}
         if texte and fait.get("texte"):
             if genre in ("erreur", "outil_echec", "agent_echec"):
                 for indice, motif in _INDICES_ERREUR:
@@ -270,9 +288,11 @@ def _mesurer(occ: _Occurrence, debut: Optional[datetime], outils: Dict[str, str]
         cible.chronologie.append(entree)
 
     def est_reponse_texte(fait: Fait) -> bool:
-        if fait.genre != "message_assistant" or fait.get("a_texte") is False:
+        if fait.genre != "message_assistant":
             return False
-        if extraits and "texte" in fait.champs and not (fait.get("texte") or "").strip():
+        if "a_texte" in fait.champs:
+            return bool(fait.get("a_texte"))
+        if "texte" in fait.champs and not (fait.get("texte") or "").strip():
             return False
         return True
 

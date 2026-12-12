@@ -124,7 +124,7 @@ def lire_reponse(texte: str, schema: Dict[str, Any], refs: Set[str]) -> Tuple[Op
     brut = texte.lstrip("\ufeff").strip()
     if brut.startswith("```"):
         lignes = brut.splitlines()
-        if len(lignes) >= 2 and lignes[-1].strip() == "```":
+        if len(lignes) >= 2 and re.fullmatch(r"```(?:json)?", lignes[0].strip(), re.I) and lignes[-1].strip() == "```":
             brut = "\n".join(lignes[1:-1]).strip()
     if not (brut.startswith("{") and brut.endswith("}")):
         return None, ["la réponse n'est pas un objet JSON seul"]
@@ -185,16 +185,21 @@ def _dossiers_utilisateur_copilot() -> List[Path]:
 
 def _resoudre_binaire(binaire: str, env: Dict[str, str]) -> Tuple[str, Dict[str, str]]:
     """Résout un nom nu (ex. copilot) et node dans les dossiers utilisateur WSL si absents du PATH."""
-    resolu = binaire
+    resolu = os.path.expanduser(binaire)
     ajouts: List[str] = []
     dossiers = _dossiers_utilisateur_copilot()
-    if os.sep not in binaire and "/" not in binaire and not shutil.which(binaire, path=env.get("PATH", "")):
-        for dossier in dossiers:
-            candidat = dossier / binaire
-            if candidat.is_file() and os.access(candidat, os.X_OK):
-                resolu = str(candidat)
-                ajouts.append(str(dossier))
-                break
+    if os.sep not in resolu and "/" not in resolu:
+        if not shutil.which(resolu, path=env.get("PATH", "")):
+            for dossier in dossiers:
+                candidat = dossier / resolu
+                if candidat.is_file() and os.access(candidat, os.X_OK):
+                    resolu = str(candidat)
+                    ajouts.append(str(dossier))
+                    break
+    else:
+        parent = Path(resolu).parent
+        if parent.is_dir():
+            dossiers = [parent] + [d for d in dossiers if d != parent]
     chemin_actuel = os.pathsep.join(ajouts + ([env["PATH"]] if env.get("PATH") else []))
     if not shutil.which("node", path=chemin_actuel):
         for dossier in dossiers:
@@ -211,7 +216,7 @@ def _resoudre_binaire(binaire: str, env: Dict[str, str]) -> Tuple[str, Dict[str,
 
 
 _DIAGNOSTICS_COPILOT = (
-    (re.compile(r"unknown option|unrecognized option|invalid option", re.I),
+    (re.compile(r"unknown option|unrecognized option|unexpected argument|invalid (?:option|argument|value)", re.I),
      "option CLI non reconnue : vérifiez la version de Copilot CLI et SESSION_RETRO_MODEL / SESSION_RETRO_FUSION_TIER"),
     (re.compile(r"not logged in|authenticate|unauthorized|login required|copilot login|missing.*token|expired.*token", re.I),
      "authentification Copilot requise : vérifiez votre session GitHub Copilot dans WSL (copilot login)"),
@@ -220,6 +225,7 @@ _DIAGNOSTICS_COPILOT = (
     (re.compile(r"unknown model|invalid model|unsupported model|model .* not (?:found|available)|fusion.*(?:unavailable|not enabled|unsupported)", re.I),
      "modèle indisponible : vérifiez SESSION_RETRO_MODEL et SESSION_RETRO_FUSION_TIER"),
 )
+_MOTIF_OPTION_FUSION = re.compile(r"(?:unknown|unrecognized|invalid)\s+option|unexpected\s+argument", re.I)
 
 
 def _diagnostic_copilot(stderr_brut: bytes) -> str:
@@ -229,6 +235,11 @@ def _diagnostic_copilot(stderr_brut: bytes) -> str:
         if motif.search(texte):
             return f" ({conseil})"
     return ""
+
+
+def _option_fusion_inconnue(stderr_brut: bytes) -> bool:
+    texte = stderr_brut.decode("utf-8", errors="replace")[:4000]
+    return "--fusion-tier" in texte and bool(_MOTIF_OPTION_FUSION.search(texte))
 
 
 def appeler_copilot(
@@ -250,28 +261,35 @@ def appeler_copilot(
     travail = dossier_travail / identifiant
     travail.mkdir(parents=True, exist_ok=True, mode=0o700)
     fichier_usage = dossier_travail / f"{identifiant}.usage.json"
-    arguments = copilot_format.arguments_analyse(racine, modele, niveau_fusion, identifiant, travail, fichier_usage)
     env = {**_environnement(extra_path), "COPILOT_HOME": str(racine)}
     commande, env = _resoudre_binaire(binaire, env)
+    options_fusion = ("--fusion-tier", "--effort") if (modele == "fusion" and niveau_fusion) else ("--fusion-tier",)
     try:
-        resultat = subprocess.run(
-            [commande, "-p", prompt, *arguments],
-            stdin=subprocess.DEVNULL,
-            capture_output=True,
-            timeout=delai_s,
-            env=env,
-            check=False,
-        )
-        tokens = copilot_format.tokens_usage(fichier_usage)
-        if resultat.returncode != 0:
-            indice = _diagnostic_copilot(resultat.stderr)
-            raise ErreurAnalyse(
-                f"copilot a terminé avec le code {resultat.returncode}{indice}", lance=True, tokens=tokens
+        for i, opt_fusion in enumerate(options_fusion):
+            arguments = copilot_format.arguments_analyse(
+                racine, modele, niveau_fusion, identifiant, travail, fichier_usage, option_fusion=opt_fusion,
             )
-        try:
-            return resultat.stdout.decode("utf-8"), tokens, identifiant
-        except UnicodeDecodeError as exc:
-            raise ErreurAnalyse("réponse Copilot illisible", lance=True, tokens=tokens) from exc
+            resultat = subprocess.run(
+                [commande, "-p", prompt, *arguments],
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                timeout=delai_s,
+                env=env,
+                check=False,
+            )
+            tokens = copilot_format.tokens_usage(fichier_usage)
+            if resultat.returncode != 0:
+                if i == 0 and len(options_fusion) > 1 and tokens is None and _option_fusion_inconnue(resultat.stderr):
+                    continue
+                indice = _diagnostic_copilot(resultat.stderr)
+                raise ErreurAnalyse(
+                    f"copilot a terminé avec le code {resultat.returncode}{indice}", lance=True, tokens=tokens
+                )
+            try:
+                return resultat.stdout.decode("utf-8"), tokens, identifiant
+            except UnicodeDecodeError as exc:
+                raise ErreurAnalyse("réponse Copilot illisible", lance=True, tokens=tokens) from exc
+        raise ErreurAnalyse("échec de l'appel à Copilot", lance=True)
     except FileNotFoundError as exc:
         raise ErreurAnalyse("binaire Copilot introuvable") from exc
     except subprocess.TimeoutExpired as exc:

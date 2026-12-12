@@ -118,3 +118,28 @@ class TestPlanification(unittest.TestCase):
             )
             self.assertFalse(etat_perso.exists())
             self.assertFalse((home / ".config/session-retro").exists())
+
+    def test_reinstallation_preserve_extra_path_et_purge_protege_home(self):
+        with tempfile.TemporaryDirectory() as temp:
+            home = Path(temp)
+            env = {"HOME": temp, "PATH": "/usr/bin:/bin", "LANG": "C.UTF-8"}
+            subprocess.run(
+                ["bash", str(DOSSIER_SKILL / "scripts/install.sh"), "--planificateur", "aucun"],
+                env=env, capture_output=True, text=True, check=True,
+            )
+            cfg = home / ".config/session-retro/config.env"
+            with cfg.open("a", encoding="utf-8") as f:
+                f.write("SESSION_RETRO_EXTRA_PATH=/mon/dossier/perso\n")
+            subprocess.run(
+                ["bash", str(DOSSIER_SKILL / "scripts/install.sh"), "--planificateur", "aucun"],
+                env=env, capture_output=True, text=True, check=True,
+            )
+            self.assertIn("/mon/dossier/perso", cfg.read_text(encoding="utf-8"))
+            with cfg.open("a", encoding="utf-8") as f:
+                f.write("SESSION_RETRO_STATE_DIR=~\n")
+            resultat = subprocess.run(
+                ["bash", str(DOSSIER_SKILL / "scripts/uninstall.sh"), "--purger"],
+                env=env, capture_output=True, text=True, check=True,
+            )
+            self.assertTrue(home.exists())
+            self.assertIn("chemin non purgé par sécurité", resultat.stderr)

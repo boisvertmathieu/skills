@@ -194,8 +194,7 @@ class Validateur:
             if "maxItems" in schema and len(valeur) > schema["maxItems"]:
                 erreurs.append(f"{chemin} : trop d'éléments")
             if schema.get("uniqueItems"):
-                vus = [json.dumps(v, sort_keys=True) for v in valeur]
-                if len(vus) != len(set(vus)):
+                if any(egal_json(a, b) for i, a in enumerate(valeur) for b in valeur[i + 1:]):
                     erreurs.append(f"{chemin} : éléments en double")
             if "items" in schema:
                 for i, element in enumerate(valeur):
@@ -229,10 +228,14 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser.add_argument("--def", dest="definition", help="valider contre $defs/<nom>, par ex. sortie_modele")
     parser.add_argument("--noms", default="", help="noms de cible autorisés, séparés par des virgules")
     args = parser.parse_args(argv)
-    texte = sys.stdin.read() if args.fichier == "-" else Path(args.fichier).read_text(encoding="utf-8")
+    try:
+        texte = sys.stdin.read() if args.fichier == "-" else Path(args.fichier).read_text(encoding="utf-8-sig")
+    except OSError as exc:
+        print(f"fichier illisible : {exc.strerror or exc}", file=sys.stderr)
+        return 1
     try:
         valeur = charger_json_strict(texte)
-    except ValueError as exc:
+    except (ValueError, RecursionError) as exc:
         print(f"JSON invalide : {exc}", file=sys.stderr)
         return 1
     schema = schema_avec_noms(charger_schema(), [n for n in args.noms.split(",") if n])

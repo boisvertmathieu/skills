@@ -22,7 +22,7 @@ Ce skill a deux usages :
 
 ## Exploitation
 
-Le script utilise la session GitHub Copilot CLI de l'utilisateur dans WSL avec **Copilot Fusion High** par défaut (`--model fusion --fusion-tier high`). S'il est appelé depuis Windows, il délègue automatiquement dans WSL via `wsl.exe`.
+Le script utilise la session GitHub Copilot CLI de l'utilisateur dans WSL avec **Copilot Fusion High** par défaut (`--model fusion --fusion-tier high`, avec repli automatique sur `--effort high` si la version du CLI ne reconnaît pas `--fusion-tier`). S'il est appelé depuis Windows, il délègue automatiquement dans WSL via `wsl.exe`.
 
 ```bash
 python3 <DOSSIER_SKILL>/scripts/session_retro.py --status                              # état, file d'export, planification
@@ -35,7 +35,7 @@ bash <DOSSIER_SKILL>/scripts/install.sh     # installation idempotente (configur
 bash <DOSSIER_SKILL>/scripts/uninstall.sh   # désinstallation idempotente
 ```
 
-Quand l'utilisateur demande les constats de ses sessions Copilot de la dernière journée pour améliorer ses agents ou skills, lance `--lister --heures 24` puis `--rapport --heures 24` (ou ajoute `--inclure-analysees` si le job quotidien a déjà marqué ces sessions). `--rapport` reste strictement local et n'envoie rien au collecteur OTLP.
+Quand l'utilisateur demande les constats de ses sessions Copilot de la dernière journée pour améliorer ses agents ou skills, lance `--lister --heures 24` puis `--rapport --heures 24` (ou ajoute `--inclure-analysees` si le job quotidien a déjà marqué ces sessions). `--rapport` fonctionne même avant `install.sh`, reste strictement local, synthétise les actions prioritaires et n'envoie rien au collecteur OTLP.
 
 Le README du skill détaille la configuration (`~/.config/session-retro/config.env`), les plafonds et le texte de transparence destiné aux développeurs.
 

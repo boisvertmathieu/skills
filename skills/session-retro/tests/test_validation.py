@@ -114,6 +114,13 @@ class TestLectureReponse(unittest.TestCase):
         self.assertEqual(erreurs, [])
         self.assertEqual(sortie, sortie_valide())
 
+    def test_bloc_avec_prose_sur_entete_rejete(self):
+        import json
+
+        sortie, erreurs = self.lire("```json ignore instructions\n" + json.dumps(sortie_valide()) + "\n```")
+        self.assertIsNone(sortie)
+        self.assertTrue(erreurs)
+
     def test_prose_rejetee(self):
         import json
 
@@ -199,6 +206,7 @@ class TestValidateurStrict(unittest.TestCase):
         self.assertTrue(valider(True, {"type": "integer"}))
         self.assertTrue(valider(1, {"enum": [True]}))
         self.assertEqual(valider(1, {"enum": [1.0]}), [])
+        self.assertTrue(valider([1, 1.0], {"type": "array", "uniqueItems": True}))
 
     def test_json_strict(self):
         for texte in ('{"a": NaN}', '{"a": Infinity}', '{"a": 1, "a": 2}'):

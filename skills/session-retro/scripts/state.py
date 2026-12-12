@@ -48,12 +48,18 @@ class Etat:
                 contenu = json.loads(self.chemin.read_text(encoding="utf-8"))
             except (OSError, ValueError) as exc:
                 raise ErreurEtat(f"fichier d'état illisible : {self.chemin}") from exc
-            if not isinstance(contenu, dict):
-                raise ErreurEtat(f"fichier d'état corrompu : {self.chemin}")
-            if contenu.get("version") == VERSION_ETAT:
-                for cle in self.donnees:
-                    if cle in contenu:
-                        self.donnees[cle] = contenu[cle]
+            if not isinstance(contenu, dict) or contenu.get("version") != VERSION_ETAT:
+                raise ErreurEtat(f"fichier d'état corrompu ou version non prise en charge : {self.chemin}")
+            for cle in ("sessions", "analyses", "exportes"):
+                if cle in contenu and not isinstance(contenu[cle], dict):
+                    raise ErreurEtat(f"fichier d'état corrompu ({cle}) : {self.chemin}")
+            if "derniere_execution" in contenu and contenu["derniere_execution"] is not None and not isinstance(contenu["derniere_execution"], dict):
+                raise ErreurEtat(f"fichier d'état corrompu (derniere_execution) : {self.chemin}")
+            if "reprendre_apres" in contenu and contenu["reprendre_apres"] is not None and not isinstance(contenu["reprendre_apres"], str):
+                raise ErreurEtat(f"fichier d'état corrompu (reprendre_apres) : {self.chemin}")
+            for cle in self.donnees:
+                if cle in contenu:
+                    self.donnees[cle] = contenu[cle]
 
     # --- sessions analysées
     def statut(self, identifiant: str) -> Optional[Dict[str, Any]]:

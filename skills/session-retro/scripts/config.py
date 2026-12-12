@@ -99,7 +99,7 @@ def lire_fichier_env(chemin: Path) -> Dict[str, str]:
     valeurs: Dict[str, str] = {}
     if not chemin.is_file():
         return valeurs
-    for ligne in chemin.read_text(encoding="utf-8").splitlines():
+    for ligne in chemin.read_text(encoding="utf-8-sig").splitlines():
         ligne = ligne.strip()
         if not ligne or ligne.startswith("#") or "=" not in ligne:
             continue
@@ -183,7 +183,7 @@ class Config:
         reserves = {"host", "content-length", "content-type", "content-encoding", "transfer-encoding",
                     "user-agent", "proxy-authorization", "connection"}
         entetes: Dict[str, str] = {}
-        for ligne in fichier.read_text(encoding="utf-8").splitlines():
+        for ligne in fichier.read_text(encoding="utf-8-sig").splitlines():
             if not ligne.strip() or ligne.lstrip().startswith("#"):
                 continue
             nom, _, valeur = ligne.partition("=")
@@ -200,7 +200,7 @@ class Config:
         noms: List[str] = []
         for chemin in (DOSSIER_SKILL / "config" / "noms-autorises.txt", self.chemin("SESSION_RETRO_NOMS_AUTORISES_FILE")):
             if chemin.is_file():
-                for ligne in chemin.read_text(encoding="utf-8").splitlines():
+                for ligne in chemin.read_text(encoding="utf-8-sig").splitlines():
                     ligne = ligne.split("#", 1)[0].strip().lower()
                     if ligne:
                         noms.append(ligne)
@@ -226,6 +226,24 @@ def charger(fichier: Optional[Path] = None) -> Config:
         config.avertissements.append(
             "SESSION_RETRO_OTLP_COMPRESSION inconnu : envoi sans compression (valeurs reconnues : none, gzip)."
         )
+    if (config.texte("SESSION_RETRO_MODEL").strip() == "fusion"
+            and config.texte("SESSION_RETRO_FUSION_TIER").strip()
+            and config.texte("SESSION_RETRO_FUSION_TIER").strip().lower() not in ("standard", "high", "max")):
+        config.avertissements.append(
+            "SESSION_RETRO_FUSION_TIER inhabituel pour fusion (valeurs attendues : standard, high, max)."
+        )
+    for cle_entier in (
+        "SESSION_RETRO_OTLP_TIMEOUT_S", "SESSION_RETRO_OTLP_TENTATIVES", "SESSION_RETRO_LLM_TIMEOUT_S",
+        "SESSION_RETRO_MAX_SESSIONS", "SESSION_RETRO_MAX_TOKENS_RUN", "SESSION_RETRO_MAX_TOKENS_SESSION",
+        "SESSION_RETRO_LOOKBACK_DAYS", "SESSION_RETRO_IDLE_HOURS", "SESSION_RETRO_MAX_TENTATIVES_ANALYSE",
+        "SESSION_RETRO_QUEUE_MAX_FILES", "SESSION_RETRO_QUEUE_MAX_DAYS",
+    ):
+        try:
+            int(config.texte(cle_entier))
+        except ValueError:
+            config.avertissements.append(
+                f"{cle_entier} non numérique : valeur par défaut utilisée ({DEFAUTS[cle_entier]})."
+            )
     if "example.invalid" in config.texte("SESSION_RETRO_OTLP_ENDPOINT"):
         config.avertissements.append(
             "SESSION_RETRO_OTLP_ENDPOINT est encore la valeur fictive : l'export ira dans la file locale."

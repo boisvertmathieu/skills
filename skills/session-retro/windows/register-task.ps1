@@ -25,6 +25,9 @@ if ($Supprimer) {
 }
 if (-not $Distro) { throw "Parametre -Distro requis" }
 if (-not $Script) { throw "Parametre -Script requis" }
+foreach ($val in @($Distro, $Utilisateur, $Script)) {
+  if ($val -match '["\r\n]') { throw "Parametre invalide (caractere non autorise)" }
+}
 
 if ($Utilisateur) {
   $argumentsWsl = '-d "{0}" -u "{1}" -- /bin/bash "{2}"' -f $Distro, $Utilisateur, $Script
@@ -36,7 +39,8 @@ $declencheur = New-ScheduledTaskTrigger -Daily -At $Heure
 # StartWhenAvailable : rattrape l'execution manquee (equivalent de Persistent=true).
 $parametres = New-ScheduledTaskSettingsSet -StartWhenAvailable -AllowStartIfOnBatteries `
   -DontStopIfGoingOnBatteries -MultipleInstances IgnoreNew -ExecutionTimeLimit (New-TimeSpan -Hours 2)
-$principal = New-ScheduledTaskPrincipal -UserId $env:USERNAME -LogonType Interactive -RunLevel Limited
+$identite = [System.Security.Principal.WindowsIdentity]::GetCurrent().Name
+$principal = New-ScheduledTaskPrincipal -UserId $identite -LogonType Interactive -RunLevel Limited
 
 Register-ScheduledTask -TaskName $Nom -Action $action -Trigger $declencheur -Settings $parametres `
   -Principal $principal -Description "session-retro: retrospective quotidienne des sessions Copilot CLI" -Force | Out-Null

@@ -133,7 +133,7 @@ chmod 600 "$CONFIG"
 if [ -n "$COPILOT_BIN" ] && [ "$(valeur_cle "$CONFIG" SESSION_RETRO_COPILOT_BIN)" = "copilot" ]; then
   definir_cle "$CONFIG" SESSION_RETRO_COPILOT_BIN "$COPILOT_BIN"
 fi
-EXTRA=""
+EXTRA="$(valeur_cle "$CONFIG" SESSION_RETRO_EXTRA_PATH)"
 for outil in copilot node; do
   if chemin="$(trouver_binaire "$outil" 2>/dev/null)"; then
     dossier="$(dirname "$chemin")"

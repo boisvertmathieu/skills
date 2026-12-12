@@ -276,16 +276,25 @@ class TestAntiFuite(TestAvecEnvironnement):
     def test_delegation_wsl_filtre_variables(self):
         import session_retro
 
-        env = session_retro._env_vers_wsl({
-            "PATH": "C:\\Windows",
-            "OTEL_EXPORTER_OTLP_HEADERS": "Authorization=secret",
-            "SESSION_RETRO_MODEL": "fusion",
-            "SESSION_RETRO_WSL_DISTRO": "Ubuntu",
-            "WSLENV": "EXISTANT/u",
-        })
+        with mock.patch.object(session_retro.subprocess, "run", side_effect=OSError):
+            env = session_retro._env_vers_wsl({
+                "PATH": "C:\\Windows",
+                "OTEL_EXPORTER_OTLP_HEADERS": "Authorization=secret",
+                "SESSION_RETRO_MODEL": "fusion",
+                "SESSION_RETRO_WSL_DISTRO": "Ubuntu",
+                "SESSION_RETRO_CONFIG": r"C:\Users\dev\config.env",
+                "SESSION_RETRO_COPILOT_HOME": "~/.copilot",
+                "WSLENV": "EXISTANT/u:OTEL_EXPORTER_OTLP_HEADERS",
+            })
         self.assertIn("SESSION_RETRO_MODEL", env["WSLENV"].split(":"))
         self.assertNotIn("OTEL_EXPORTER_OTLP_HEADERS", env["WSLENV"])
         self.assertNotIn("SESSION_RETRO_WSL_DISTRO", env["WSLENV"])
+        self.assertEqual(env["SESSION_RETRO_CONFIG"], "/mnt/c/Users/dev/config.env")
+        self.assertEqual(env["SESSION_RETRO_COPILOT_HOME"], "~/.copilot")
+        self.assertEqual(
+            session_retro._distro_depuis_unc(Path(r"\\wsl.localhost\Ubuntu-24.04\home\dev\session_retro.py")),
+            "Ubuntu-24.04",
+        )
         self.assertEqual(
             session_retro._chemin_windows_vers_wsl(Path(r"\\wsl.localhost\Ubuntu\home\dev\session_retro.py")),
             "/home/dev/session_retro.py",
@@ -295,6 +304,21 @@ class TestAntiFuite(TestAvecEnvironnement):
                 session_retro._chemin_windows_vers_wsl(Path(r"C:\Users\dev\skills\session_retro.py")),
                 "/mnt/c/Users/dev/skills/session_retro.py",
             )
+
+    def test_bom_utf8_config_entetes_noms_cle(self):
+        from pseudo import lire_cle
+
+        (self.config / "config.env").write_text("\ufeffSESSION_RETRO_SERVICE_NAME=mon-service\n", encoding="utf-8")
+        (self.config / "otlp-headers").write_text("\ufeffAuthorization=Bearer jeton\n", encoding="utf-8")
+        (self.config / "otlp-headers").chmod(0o600)
+        (self.config / "noms-autorises.txt").write_text("\ufeffmon-skill\n", encoding="utf-8")
+        (self.config / "hmac.key").write_text("\ufeff" + "a" * 64 + "\n", encoding="utf-8")
+        (self.config / "hmac.key").chmod(0o600)
+        cfg = config.charger()
+        self.assertEqual(cfg.texte("SESSION_RETRO_SERVICE_NAME"), "mon-service")
+        self.assertEqual(cfg.entetes_otlp(), {"Authorization": "Bearer jeton"})
+        self.assertIn("mon-skill", cfg.noms_autorises())
+        self.assertEqual(lire_cle(self.config / "hmac.key"), b"a" * 64)
 
     def _schema(self):
         import session_retro

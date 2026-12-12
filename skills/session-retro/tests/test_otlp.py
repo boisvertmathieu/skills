@@ -207,6 +207,26 @@ class TestEnvoi(unittest.TestCase):
         requete = self.collecteur.requetes[0]
         self.assertEqual(requete["entetes"]["Content-Encoding"], "gzip")
         self.assertEqual(json.loads(gzip.decompress(requete["corps"])), {"resourceLogs": []})
+        self.envoyer(compression="GZIP")
+        self.assertEqual(self.collecteur.requetes[1]["entetes"]["Content-Encoding"], "gzip")
+
+    def test_retry_after_unique_sans_attente_finale_ni_crash_unicode(self):
+        import io
+        import urllib.error
+        from email.message import Message
+
+        def err_http(code, retry_after):
+            h = Message()
+            h["Retry-After"] = retry_after
+            return urllib.error.HTTPError("http://127.0.0.1/v1/logs", code, "err", h, io.BytesIO(b""))
+
+        with mock.patch("urllib.request.build_opener") as op:
+            op.return_value.open.side_effect = [err_http(429, "5"), err_http(429, "²"), err_http(429, "20")]
+            resultat = otlp.envoyer("http://127.0.0.1:4318/v1/logs", b"{}", {}, tentatives=3, attente=self.attentes.append)
+        self.assertFalse(resultat.succes)
+        self.assertTrue(resultat.reprendre)
+        # 5 s pour le premier Retry-After, puis 2.0 s exponentiel (pas de crash sur ², pas d'attente après le dernier essai).
+        self.assertEqual(self.attentes, [5.0, 2.0])
 
     def test_ca_expanduser_et_compression_inconnue_signalee(self):
         import ssl

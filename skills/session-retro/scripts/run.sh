@@ -21,8 +21,8 @@ chmod 700 "$ETAT"
 
 # Un service planifié n'a pas le PATH d'un shell interactif : install.sh mémorise
 # les dossiers de copilot et de node dans SESSION_RETRO_EXTRA_PATH.
-EXTRA_PATH="$(lire_config SESSION_RETRO_EXTRA_PATH)"
-export PATH="${EXTRA_PATH:+$EXTRA_PATH:}$HOME/.local/bin:/usr/local/bin:/usr/bin:/bin:$PATH"
+EXTRA_PATH="${SESSION_RETRO_EXTRA_PATH:-$(lire_config SESSION_RETRO_EXTRA_PATH)}"
+export PATH="${EXTRA_PATH:+$EXTRA_PATH:}$HOME/.local/bin:/usr/local/bin:/usr/bin:/bin${PATH:+:$PATH}"
 
 # -n : ne pas attendre ; -E 0 : si une exécution tourne déjà, sortir sans erreur.
 exec flock -n -E 0 "$ETAT/session-retro.lock" \

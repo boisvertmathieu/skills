@@ -191,6 +191,57 @@ class TestAttribution(unittest.TestCase):
         self.assertEqual(a.origine, "personnel")
         self.assertEqual(b.origine, "inconnue")
 
+    def test_assistant_sans_content_coherent_avec_ou_sans_extraits(self):
+        session = SessionLue("test", None, None, True, None, [
+            fait("skill", nom="s"),
+            fait("outil", nom="bash", succes=True),
+            fait("message_assistant", texte="", a_texte=True),
+        ])
+        sans = extract.extraire(session, extraits=False).digest(False)["cibles"][0]
+        avec = extract.extraire(session, extraits=True).digest(True)["cibles"][0]
+        self.assertEqual(sans["signaux"].get("reponses_finales"), 1)
+        self.assertEqual(avec["signaux"].get("reponses_finales"), 1)
+        self.assertTrue(any(e["e"] == "reponse_finale" for e in avec["chronologie"]))
+
+    def test_skill_sous_agent_non_ferme_par_message_principal_et_reaction_non_faussee(self):
+        s1 = SessionLue("s1", None, None, True, None, [
+            fait("agent_debut", nom="explore", appel="a1"),
+            fait("skill", agent="a1", nom="sub-skill", origine="personnel", declenchement="agent"),
+            fait("message_utilisateur", texte="message principal"),
+            fait("outil", agent="a1", nom="grep", succes=False, texte="permission denied"),
+            fait("agent_fin", nom="explore", appel="a1", succes=True),
+        ])
+        explore, sub_skill = extract.extraire(s1, extraits=True).cibles
+        self.assertEqual((sub_skill.compteurs["appels_outils"], sub_skill.compteurs["echecs_outils"]), (1, 1))
+        self.assertEqual(sub_skill.compteurs["messages_utilisateur"], 0)
+        self.assertEqual(explore.compteurs["echecs_outils"], 1)
+
+        s2 = SessionLue("s2", None, None, True, None, [
+            fait("agent_debut", nom="explore", appel="a1"),
+            fait("agent_fin", nom="explore", appel="a1", succes=True),
+            fait("skill", nom="mon-skill", origine="personnel", declenchement="agent"),
+            fait("message_assistant", texte="rapport", a_texte=True),
+            fait("message_utilisateur", texte="ce rapport de mon-skill est faux"),
+        ])
+        exp2, mon_skill = extract.extraire(s2, extraits=True).cibles
+        self.assertFalse(any(e["e"] == "reaction_utilisateur" for e in exp2.chronologie))
+        self.assertTrue(any(e["e"] == "reaction_utilisateur" for e in mon_skill.chronologie))
+
+    def test_horodatage_manquant_et_indice_401_precis(self):
+        from datetime import datetime, timezone
+
+        t0 = datetime(2026, 11, 2, 10, 0, 0, tzinfo=timezone.utc)
+        t1 = datetime(2026, 11, 2, 10, 0, 10, tzinfo=timezone.utc)
+        t2 = datetime(2026, 11, 2, 10, 0, 30, tzinfo=timezone.utc)
+        session = SessionLue("t", t0, t2, True, None, [
+            Fait("skill", t1, None, {"nom": "s"}),
+            Fait("outil", t2, None, {"nom": "bash", "succes": False, "texte": "failed at line 401"}),
+            Fait("outil", None, None, {"nom": "bash", "succes": False, "texte": "HTTP/1.1 403 Forbidden"}),
+        ])
+        cible, = extract.extraire(session).cibles
+        self.assertEqual([e["t"] for e in cible.chronologie], [10, 30, 30])
+        self.assertEqual(cible.signaux.get("authentification_requise"), 1)
+
 
 class TestLots(TestAvecEnvironnement):
     def setUp(self):
