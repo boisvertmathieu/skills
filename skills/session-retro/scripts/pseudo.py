@@ -15,6 +15,8 @@ import subprocess
 from pathlib import Path
 from typing import Optional
 
+from config import verifier_permissions
+
 LONGUEUR_CLE_MIN = 32
 
 
@@ -34,6 +36,8 @@ def generer_cle(chemin: Path) -> bool:
 
 
 def lire_cle(chemin: Path) -> bytes:
+    if verifier_permissions(chemin):
+        raise ErreurCle("clé HMAC non privée (chmod 600 requis)")
     try:
         cle = chemin.read_text(encoding="utf-8").strip().encode("utf-8")
     except OSError as exc:

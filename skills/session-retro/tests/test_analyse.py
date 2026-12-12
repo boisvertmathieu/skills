@@ -1,0 +1,155 @@
+"""Cas limites de l'attribution, des indices et du traitement par lots."""
+import json
+import os
+import unittest
+from unittest import mock
+
+from aide import SESSION_A, SESSION_B, TestAvecEnvironnement
+
+import extract
+import llm
+from modele import Fait, SessionLue
+
+
+def fait(genre, agent=None, **champs):
+    return Fait(genre, None, agent, champs)
+
+
+def extraire(*faits):
+    return extract.extraire(SessionLue("test", None, None, True, None, list(faits)))
+
+
+class TestAttribution(unittest.TestCase):
+    def test_skills_successifs_et_repetes_sans_double_compte(self):
+        a, b = extraire(
+            fait("skill", nom="a"), fait("outil", nom="x", succes=False),
+            fait("skill", nom="a"), fait("outil", nom="x", succes=True), fait("usage", tokens=5),
+            fait("skill", nom="b"), fait("outil", nom="x", succes=False), fait("usage", tokens=10),
+            fait("message_utilisateur", automatique=True), fait("message_utilisateur"),
+            fait("outil", nom="x", succes=False),
+        ).cibles
+        self.assertEqual(a.compteurs["invocations"], 2)
+        self.assertEqual(a.compteurs["appels_outils"], 2)
+        self.assertEqual(a.compteurs["echecs_outils"], 1)
+        self.assertNotIn("reprises_reussies", a.signaux)  # deux occurrences distinctes
+        self.assertEqual(b.compteurs["appels_outils"], 1)
+        self.assertEqual([c.compteurs["tokens"] for c in (a, b)], [5, 10])
+        self.assertEqual([c.compteurs["messages_utilisateur"] for c in (a, b)], [0, 1])
+
+    def test_agents_paralleles_et_interruption_ciblee(self):
+        bilan = extraire(
+            fait("agent_selection", nom="principal"),
+            fait("agent_debut", appel="x", nom="a"), fait("agent_debut", appel="y", nom="b"),
+            fait("outil", agent="inconnu", succes=False), fait("erreur", agent="x"),
+            fait("interruption", agent="y"), fait("agent_fin", appel="x", succes=True),
+            fait("outil", agent="inconnu", succes=False), fait("agent_fin", appel="y", succes=True),
+            fait("message_utilisateur"),
+        )
+        self.assertEqual(bilan.resume_session["faits_sans_agent_identifie"], 2)
+        self.assertEqual([c.compteurs["erreurs"] for c in bilan.cibles], [0, 1, 0])
+        self.assertEqual([c.compteurs["interruptions"] for c in bilan.cibles], [0, 0, 1])
+        self.assertEqual([c.compteurs["messages_utilisateur"] for c in bilan.cibles], [1, 0, 0])
+        self.assertTrue(all(c.compteurs["appels_outils"] == 0 for c in bilan.cibles))
+
+    def test_pas_de_succes_invente_ni_de_fin_empruntee(self):
+        a, b = extraire(
+            fait("agent_debut", appel="a", nom="a"), fait("outil", agent="a", succes=None),
+            fait("agent_debut", appel="b", nom="b"), fait("agent_fin", appel="b", succes=False, annule=True),
+        ).cibles
+        self.assertEqual(a.signaux, {"outils_indetermines": 1, "agents_sans_fin": 1})
+        self.assertEqual(a.compteurs["echecs_outils"], 0)
+        self.assertEqual(b.compteurs["interruptions"], 1)
+        self.assertEqual(b.compteurs["erreurs"], 0)
+        self.assertEqual(b.signaux, {"agents_annules": 1})
+
+    def test_echecs_centraux_et_reprise_restent_visibles(self):
+        ok = fait("outil", nom="outil-prive", succes=True)
+        echec = fait("outil", nom="outil-prive", succes=False, texte="secret: command not found")
+        cible, = extraire(fait("skill", nom="skill-prive"), *([ok] * 70), echec, echec, ok,
+                          fait("permission", accordee=False), *([ok] * 80), fait("message_utilisateur")).cibles
+        self.assertEqual(cible.signaux, {"serie_echecs_max": 2, "commande_introuvable": 2, "reprises_reussies": 1})
+        digest = cible.digest(False, 4)
+        self.assertEqual([e["e"] for e in digest["chronologie"]],
+                         ["outil_echec", "permission_refusee", "message_utilisateur", "omis"])
+        self.assertEqual(digest["chronologie"][-1]["n"], 153)
+        self.assertEqual(digest["compteurs"]["appels_outils"], 153)
+        self.assertNotIn("prive", json.dumps(digest))
+        self.assertNotIn("secret", json.dumps(digest))
+
+    def test_constats_etayes_par_la_bonne_cible(self):
+        a, b = extraire(fait("skill", nom="a"), fait("permission", accordee=False),
+                       fait("agent_debut", nom="b", appel="x"), fait("agent_fin", appel="x", succes=True),
+                       fait("message_utilisateur", texte="correction")).digest()["cibles"]
+
+        def etaye(type_, cible):
+            return llm.constat_etaye({"type": type_, "suggestions": []}, cible)
+
+        self.assertTrue(etaye("blocage_permission", a))
+        self.assertFalse(etaye("blocage_permission", b))
+        self.assertTrue(etaye("bonne_delegation", b))
+        self.assertFalse(etaye("bonne_delegation", a))
+        self.assertFalse(etaye("reussite_directe", a))
+        for type_ in ("interruption_utilisateur", "echec_execution", "boucle_ou_repetition", "resultat_incorrect",
+                      "declenchement_inapproprie", "consigne_ignoree"):
+            self.assertFalse(etaye(type_, b), type_)
+
+
+class TestLots(TestAvecEnvironnement):
+    def setUp(self):
+        super().setUp()
+        journal = self.racine / "session-state" / SESSION_B / "events.jsonl"
+        evenements = []
+        for i in range(23):
+            evenements.extend([{"type": "skill.invoked", "data": {"name": f"prive-{i}"}},
+                               {"type": "tool.execution_complete", "data": {"success": True}}])
+        journal.write_text("\n".join(json.dumps(e) for e in evenements), encoding="utf-8")
+
+    def test_toutes_les_cibles_une_seule_fois(self):
+        sortie = self.lancer("--digest", SESSION_B)
+        lots = json.loads(sortie["stdout"])["lots"]
+        self.assertEqual([c["ref"] for lot in lots for c in lot["digest"]["cibles"]], [f"c{i}" for i in range(1, 24)])
+        self.assertFalse(self.appels_copilot())
+        resultat = self.lancer("--session", SESSION_B, "--max-sessions", "1")
+        self.assertEqual(resultat["code"], 0, resultat["stderr"])
+        self.assertEqual(len(self.appels_copilot()), 3)
+        self.assertEqual(self.etat_json()["sessions"][SESSION_B]["findings"], 23)
+        self.assertEqual(self.etat_json()["derniere_execution"]["bilan"]["tokens"], 3600)
+        fichier, = (self.etat / "file").glob("*.json")
+        lot = json.loads(fichier.read_text(encoding="utf-8"))
+        self.assertEqual(len({f["id_finding"] for f in lot["findings"]}), 23)
+        self.assertNotIn("prive-", json.dumps(lot))
+
+    def test_budget_insuffisant_ne_demarre_pas_un_lot_partiel(self):
+        self.lancer("--session", SESSION_B, "--max-tokens", "9000")
+        self.assertFalse(self.appels_copilot())
+        self.assertNotIn(SESSION_B, self.etat_json()["sessions"])
+        self.assertEqual(self.etat_json()["derniere_execution"]["bilan"]["sessions_reportees"], 1)
+        with mock.patch.dict(os.environ, {"SESSION_RETRO_MAX_TOKENS_SESSION": "1"}):
+            self.assertEqual(self.lancer("--digest", SESSION_B)["code"], 2)
+            self.lancer("--session", SESSION_B)
+        self.assertFalse(self.appels_copilot())
+        self.assertNotIn(SESSION_B, self.etat_json()["sessions"])
+
+    def test_contradiction_au_deuxieme_lot_aucun_export_partiel(self):
+        analyser = llm.analyser
+
+        def simuler(*args, **kwargs):
+            resultat = analyser(*args, **kwargs)
+            if "c11" in args[1]:
+                resultat.sortie["findings"][0].update(type="bonne_delegation")  # impossible pour un skill
+            return resultat
+
+        with mock.patch.object(llm, "analyser", side_effect=simuler):
+            resultat = self.lancer("--session", SESSION_B)
+        self.assertIn("non étayé", resultat["stderr"])
+        self.assertEqual(self.etat_json()["sessions"][SESSION_B]["statut"], "echec")
+        self.assertEqual(len(self.appels_copilot()), 2)
+        self.assertFalse(list((self.etat / "file").glob("*.json")))
+
+    def test_taille_en_octets_du_prompt_reel(self):
+        with mock.patch.dict(os.environ, {"SESSION_RETRO_EXCERPTS": "1"}):
+            digest = json.loads(self.lancer("--digest", SESSION_A)["stdout"])["digest"]
+        consignes = llm.consignes_classification()
+        budget = llm.octets_disponibles(consignes)
+        reel = len(llm.construire_prompt(consignes, digest).encode())
+        self.assertEqual(reel, llm.TAILLE_ARGUMENT_MAX - budget + len(extract.json_compact(digest).encode()))

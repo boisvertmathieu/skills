@@ -35,6 +35,8 @@ class CollecteurOtlp:
     def __init__(self, codes: Optional[List[int]] = None):
         self.codes = list(codes or [])
         self.requetes: List[Dict[str, Any]] = []
+        self.reponse = b"{}"
+        self.redirection = ""
         collecteur = self
 
         class Gestionnaire(BaseHTTPRequestHandler):
@@ -44,8 +46,15 @@ class CollecteurOtlp:
                 code = collecteur.codes.pop(0) if collecteur.codes else 200
                 self.send_response(code)
                 self.send_header("Content-Type", "application/json")
+                if collecteur.redirection:
+                    self.send_header("Location", collecteur.redirection)
                 self.end_headers()
-                self.wfile.write(b"{}")
+                self.wfile.write(collecteur.reponse)
+
+            def do_GET(self) -> None:  # noqa: N802
+                collecteur.requetes.append({"chemin": self.path, "entetes": dict(self.headers), "corps": b""})
+                self.send_response(200)
+                self.end_headers()
 
             def log_message(self, *_: Any) -> None:
                 pass
@@ -80,10 +89,14 @@ class TestAvecEnvironnement(unittest.TestCase):
         self.temp = Path(tempfile.mkdtemp(prefix="session-retro-test-"))
         self.racine = self.temp / "copilot-home"
         shutil.copytree(FIXTURES, self.racine)
+        # La session C (sans shutdown) doit être inactive, quelle que soit la date du poste.
+        journal = self.racine / "session-state" / SESSION_C / "events.jsonl"
+        journal.write_text(journal.read_text(encoding="utf-8").replace("2026-11-02T", "2001-11-02T"), encoding="utf-8")
         self.etat = self.temp / "etat"
         self.config = self.temp / "config"
         self.config.mkdir()
         (self.config / "hmac.key").write_text("0123456789abcdef" * 4 + "\n", encoding="utf-8")
+        (self.config / "hmac.key").chmod(0o600)
         (self.config / "noms-autorises.txt").write_text("", encoding="utf-8")
         (self.config / "config.env").write_text("", encoding="utf-8")
         faux = DOSSIER_TESTS / "fake_copilot.py"
@@ -99,6 +112,8 @@ class TestAvecEnvironnement(unittest.TestCase):
             "SESSION_RETRO_OTLP_HEADERS_FILE": str(self.config / "otlp-headers"),
             "SESSION_RETRO_DEV_ID_SOURCE": "user",
             "SESSION_RETRO_LOOKBACK_DAYS": "100000",
+            "SESSION_RETRO_IDLE_HOURS": "24",
+            "SESSION_RETRO_EXCERPTS": "0",
             "SESSION_RETRO_OTLP_ENDPOINT": "https://otlp.example.invalid:4318",
             "FAKE_COPILOT_JOURNAL": str(self.journal_copilot),
             "FAKE_COPILOT_MODE": self.mode_copilot,

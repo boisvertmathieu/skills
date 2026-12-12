@@ -60,7 +60,7 @@ class TestSortieModele(unittest.TestCase):
             self.assertTrue(self.erreurs(sortie), champ)
 
     def test_types_stricts(self):
-        for valeur in (1.5, -0.1, True, "0.8", None):
+        for valeur in (1.5, -0.1, 0.29, True, "0.8", None):
             sortie = sortie_valide()
             sortie["findings"][0]["confiance"] = valeur
             self.assertTrue(self.erreurs(sortie), repr(valeur))
@@ -221,8 +221,15 @@ class TestSkillEtCatalogue(unittest.TestCase):
         consignes = llm.consignes_classification()
         sorties = [l for l in consignes.splitlines() if l.startswith('{"version": "1.0"') and '"findings": [{' in l]
         self.assertGreaterEqual(len(sorties), 3)
-        for ligne in sorties:
-            self.assertEqual(valider(charger_json_strict(ligne), SCHEMA, "sortie_modele"), [], ligne)
+        entrees = re.findall(r'^\{"cibles": .*?\}\]\}$', consignes, re.M | re.S)
+        self.assertEqual(len(entrees), len(sorties))
+        for entree, ligne in zip(entrees, sorties):
+            cibles = {c["ref"]: c for c in charger_json_strict(entree)["cibles"]}
+            sortie, erreurs = llm.lire_reponse(ligne, SCHEMA, set(cibles))
+            self.assertEqual(erreurs, [], ligne)
+            for finding in sortie["findings"]:
+                cible = {"signaux": {}, "compteurs": {}, **cibles[finding["cible"]]}
+                self.assertTrue(llm.constat_etaye(finding, cible))
 
 
 if __name__ == "__main__":

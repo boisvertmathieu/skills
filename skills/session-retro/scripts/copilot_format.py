@@ -24,8 +24,8 @@ Le module ne fait que lire : il n'écrit jamais dans $COPILOT_HOME.
 """
 from __future__ import annotations
 
-import hashlib
 import json
+import math
 import os
 import re
 import sqlite3
@@ -97,7 +97,12 @@ def lire_date(valeur: Any) -> Optional[datetime]:
         signe = 1 if fuseau[0] == "+" else -1
         chiffres = fuseau[1:].replace(":", "")
         decalage = signe * (int(chiffres[:2]) * 60 + int(chiffres[2:]))
-        return (date - timedelta(minutes=decalage)).replace(tzinfo=timezone.utc)
+        if abs(decalage) >= 1440 or int(chiffres[2:]) >= 60:
+            return None
+        try:
+            return (date - timedelta(minutes=decalage)).replace(tzinfo=timezone.utc)
+        except OverflowError:
+            return None
     return date.replace(tzinfo=timezone.utc)
 
 
@@ -156,7 +161,7 @@ def _evenements(journal: Path) -> Iterator[Tuple[Optional[Dict[str, Any]], bool]
                 continue
             try:
                 evenement = json.loads(ligne)
-            except ValueError:
+            except (ValueError, RecursionError):
                 yield None, False
                 continue
             yield (evenement, True) if isinstance(evenement, dict) else (None, False)
@@ -167,25 +172,8 @@ def _texte(valeur: Any) -> str:
 
 
 def _entier(valeur: Any) -> Optional[int]:
-    if isinstance(valeur, bool) or not isinstance(valeur, (int, float)):
-        return None
-    return max(0, int(valeur))
-
-
-def _sha256_fichier(chemin: Path) -> Optional[str]:
-    try:
-        return hashlib.sha256(chemin.read_bytes()).hexdigest()
-    except OSError:
-        return None
-
-
-def _sha256_skill(donnees: Dict[str, Any]) -> Optional[str]:
-    contenu = donnees.get("content")
-    if isinstance(contenu, str) and contenu:
-        return hashlib.sha256(contenu.encode("utf-8")).hexdigest()
-    chemin = donnees.get("path")
-    if isinstance(chemin, str) and chemin:
-        return _sha256_fichier(Path(chemin))
+    if type(valeur) is int or (isinstance(valeur, float) and math.isfinite(valeur)):
+        return max(0, int(valeur))
     return None
 
 
@@ -198,10 +186,12 @@ def _origine_skill(donnees: Dict[str, Any], nom: str) -> str:
     return "integre" if nom in SKILLS_INTEGRES else "inconnue"
 
 
-def resoudre_agent(racine: Path, repertoire: Optional[str], nom: str) -> Tuple[str, Optional[str]]:
-    """(origine, sha256 de la définition) d'un agent, d'après les emplacements connus (À VALIDER)."""
+def resoudre_agent(racine: Path, repertoire: Optional[str], nom: str) -> str:
+    """Origine probable : seule la présence du fichier est vérifiée, jamais son contenu."""
     if ":" in nom:
-        return "plugin", None
+        return "plugin"
+    if not re.fullmatch(r"[\w.-]{1,128}", nom):
+        return "inconnue"
     candidats: List[Tuple[str, Path]] = []
     for base in ("agents",):
         for suffixe in (".agent.md", ".md"):
@@ -211,21 +201,22 @@ def resoudre_agent(racine: Path, repertoire: Optional[str], nom: str) -> Tuple[s
             for suffixe in (".agent.md", ".md"):
                 candidats.append(("projet", Path(repertoire) / sous / f"{nom}{suffixe}"))
     for origine, chemin in candidats:
-        if chemin.is_file():
-            return origine, _sha256_fichier(chemin)
-    if nom in AGENTS_INTEGRES:
-        return "integre", None
-    return "inconnue", None
+        try:
+            if chemin.is_file():
+                return origine
+        except (OSError, ValueError):
+            continue
+    return "integre" if nom in AGENTS_INTEGRES else "inconnue"
 
 
-def lire_session(session: SessionDisque, racine: Path) -> SessionLue:
+def lire_session(session: SessionDisque, racine: Path, extraits: bool = False) -> SessionLue:
     """Traduit events.jsonl en faits normalisés (modele.Fait)."""
     faits: List[Fait] = []
     illisibles = 0
     debut: Optional[datetime] = None
     derniere: Optional[datetime] = None
     repertoire: Optional[str] = None
-    noms_outils: Dict[str, str] = {}
+    outils_en_cours: Dict[str, Tuple[str, Optional[str]]] = {}
 
     for evenement, lisible in _evenements(session.dossier / "events.jsonl"):
         if not lisible or evenement is None:
@@ -254,28 +245,27 @@ def lire_session(session: SessionDisque, racine: Path) -> SessionLue:
         elif type_ == "user.message":
             ajouter(
                 "message_utilisateur",
-                texte=_texte(donnees.get("content")),
+                texte=_texte(donnees.get("content")) if extraits else "",
                 automatique=bool(donnees.get("isAutopilotContinuation")),
             )
         elif type_ == "assistant.message":
-            ajouter("message_assistant", texte=_texte(donnees.get("content")))
+            ajouter("message_assistant", texte=_texte(donnees.get("content")) if extraits else "")
         elif type_ == "skill.invoked":
-            nom = str(donnees.get("name") or "").strip()
+            nom = _texte(donnees.get("name")).strip()
             if nom:
                 ajouter(
                     "skill",
                     nom=nom,
                     origine=_origine_skill(donnees, nom),
                     declenchement=_DECLENCHEMENT.get(str(donnees.get("trigger")), "inconnu"),
-                    sha256=_sha256_skill(donnees),
                 )
         elif type_ == "subagent.started":
-            ajouter("agent_debut", nom=str(donnees.get("agentName") or ""), appel=donnees.get("toolCallId"))
+            ajouter("agent_debut", nom=_texte(donnees.get("agentName")), appel=_texte(donnees.get("toolCallId")))
         elif type_ in ("subagent.completed", "subagent.failed"):
             ajouter(
                 "agent_fin",
-                nom=str(donnees.get("agentName") or ""),
-                appel=donnees.get("toolCallId"),
+                nom=_texte(donnees.get("agentName")),
+                appel=_texte(donnees.get("toolCallId")),
                 succes=type_ == "subagent.completed",
                 annule=bool(donnees.get("cancelled")),
                 duree_ms=_entier(donnees.get("durationMs")),
@@ -284,20 +274,22 @@ def lire_session(session: SessionDisque, racine: Path) -> SessionLue:
                 texte=_texte(donnees.get("error")),
             )
         elif type_ == "subagent.selected":
-            ajouter("agent_selection", nom=str(donnees.get("agentName") or ""))
+            ajouter("agent_selection", nom=_texte(donnees.get("agentName")))
         elif type_ == "subagent.deselected":
             ajouter("agent_deselection")
         elif type_ == "tool.execution_start":
             if isinstance(donnees.get("toolCallId"), str):
-                noms_outils[donnees["toolCallId"]] = str(donnees.get("toolName") or "")
+                outils_en_cours[donnees["toolCallId"]] = (_texte(donnees.get("toolName")), agent)
         elif type_ == "tool.execution_complete":
             erreur = donnees.get("error") if isinstance(donnees.get("error"), dict) else {}
-            appel = donnees.get("toolCallId")
+            appel = _texte(donnees.get("toolCallId"))
+            nom, agent_debut = outils_en_cours.pop(appel, ("", None))
+            agent = agent or agent_debut
             ajouter(
                 "outil",
-                nom=noms_outils.get(appel, "") if isinstance(appel, str) else "",
+                nom=nom,
                 appel=appel,
-                succes=donnees.get("success") is True,
+                succes=donnees.get("success") if isinstance(donnees.get("success"), bool) else None,
                 texte=_texte(erreur.get("message")),
             )
         elif type_ == "permission.completed":
@@ -317,8 +309,7 @@ def lire_session(session: SessionDisque, racine: Path) -> SessionLue:
         elif type_ == "session.compaction_complete":
             ajouter("compaction")
 
-    indices_fin = [i for i, f in enumerate(faits) if f.genre == "fin"]
-    terminee = bool(indices_fin) and indices_fin[-1] == len(faits) - 1
+    terminee = bool(faits) and faits[-1].genre == "fin"
     lue = SessionLue(
         identifiant=session.identifiant,
         debut=debut or session.creation,
@@ -397,7 +388,7 @@ def tokens_usage(fichier_usage: Path) -> Optional[int]:
         return None
 
     def nombre(valeur: Any) -> Optional[int]:
-        return int(valeur) if isinstance(valeur, (int, float)) and not isinstance(valeur, bool) else None
+        return _entier(valeur)
 
     def somme(noeud: Any) -> Optional[int]:
         if isinstance(noeud, dict):

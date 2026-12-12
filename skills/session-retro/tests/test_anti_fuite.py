@@ -2,12 +2,16 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from aide import FIXTURES, SESSION_A, SESSION_B, SESSION_C, CollecteurOtlp, TestAvecEnvironnement
 
+import config
+import llm
 import otlp
 from validate import charger_schema
 
@@ -152,6 +156,55 @@ class TestAntiFuite(TestAvecEnvironnement):
         self.assertTrue(otlp.verifier_charge(altere, self._schema()))
         self.assertTrue(log["attributes"])
 
+    def test_texte_et_noms_absents_du_resume_par_defaut(self):
+        self.assertFalse(config.Config({}).extraits)
+        self.assertFalse(config.Config({"SESSION_RETRO_EXCERPTS": "erreur"}).extraits)
+        exemple = config.lire_fichier_env(FIXTURES.parents[2] / "config" / "config.example.env")
+        self.assertFalse(config.Config(exemple).extraits)
+        with mock.patch.object(llm, "appeler_copilot", wraps=llm.appeler_copilot) as appel:
+            self.lancer("--dry-run", "--session", SESSION_A)
+        prompt = appel.call_args.args[0]
+        resume = prompt.split("## Résumé de la session à classer", 1)[1].split("```json\n")[1].split("\n```")[0]
+        for texte in INTERDITS + ["bash", "grep", "explore", "extrait"]:
+            self.assertNotIn(texte, resume)
+        self.assertIn("commande_introuvable", resume)
+
+    def test_extraits_autorises_vers_copilot_jamais_vers_otlp(self):
+        with mock.patch.dict(os.environ, {"SESSION_RETRO_EXCERPTS": "1"}):
+            self.assertIn("pytest-gen", self.lancer("--digest", SESSION_A)["stdout"])
+            _, brut = self.charge_simulee()
+        for texte in INTERDITS + ["commande_introuvable", "signaux", "chronologie", "sha256"]:
+            self.assertNotIn(texte, brut)
+
+    def test_identifiants_dans_url_masques_et_lot_conserve(self):
+        with self._endpoint("https://usager:passe-prive@collecteur.test"):
+            statut = self.lancer("--status")
+            resultat = self.lancer("--session", SESSION_A)
+        self.assertNotIn("passe-prive", str(statut) + str(resultat))
+        self.assertIn("invalide", statut["stdout"])
+        self.assertEqual(len(list((self.etat / "file").glob("*.json"))), 1)
+
+    def test_secrets_dedies_et_prives(self):
+        with mock.patch.dict(os.environ, {"OTEL_EXPORTER_OTLP_HEADERS": "Authorization=autre-application"}):
+            cfg = config.charger()
+            self.assertEqual(cfg.entetes_otlp(), {})
+            self.assertNotIn("OTEL_EXPORTER_OTLP_HEADERS", llm._environnement())
+            self.assertNotIn("SESSION_RETRO_OTLP_ENDPOINT", llm._environnement())
+        fichier = cfg.chemin("SESSION_RETRO_OTLP_HEADERS_FILE")
+        fichier.write_text("Authorization=Bearer abc,123=\n", encoding="utf-8")
+        fichier.chmod(0o644)
+        with self.assertRaises(ValueError):
+            cfg.entetes_otlp()
+        fichier.chmod(0o600)
+        self.assertEqual(cfg.entetes_otlp(), {"Authorization": "Bearer abc,123="})
+        for valeur in ("Host=autre", "Content-Type=texte", "Authorization=x\nauthorization=y", "invalide"):
+            fichier.write_text(valeur, encoding="utf-8")
+            with self.assertRaises(ValueError):
+                cfg.entetes_otlp()
+        cfg.chemin("SESSION_RETRO_HMAC_KEY_FILE").chmod(0o644)
+        self.assertEqual(self.lancer("--dry-run")["code"], 2)
+        self.assertFalse(self.appels_copilot())
+
     def test_envoi_reel_sans_fuite(self):
         collecteur = CollecteurOtlp()
         try:
@@ -179,9 +232,6 @@ class TestAntiFuite(TestAvecEnvironnement):
         return schema_avec_noms(SCHEMA, noms)
 
     def _endpoint(self, url):
-        from unittest import mock
-        import os
-
         return mock.patch.dict(os.environ, {"SESSION_RETRO_OTLP_ENDPOINT": url})
 
 

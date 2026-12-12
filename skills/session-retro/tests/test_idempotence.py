@@ -90,6 +90,28 @@ class TestIdempotence(TestAvecEnvironnement):
         self.assertEqual(len(list((self.etat / "rejets").glob("*.json"))), 1)
         self.assertEqual(list((self.etat / "file").glob("*.json")), [])
 
+    def test_rejet_partiel_sans_fausse_confirmation_ni_rejeu(self):
+        self.collecteur.reponse = b'{"partialSuccess":{"rejectedLogRecords":"1","errorMessage":"prive"}}'
+        resultat = self.lancer("--session", SESSION_A)
+        self.assertIn("succès partiel", resultat["stderr"])
+        self.assertNotIn("prive", resultat["stderr"])
+        self.assertEqual(self.etat_json()["exportes"], {})
+        self.assertEqual(len(list((self.etat / "rejets").glob("*.json"))), 1)
+        self.lancer("--max-sessions", "0")
+        self.assertEqual(len(self.collecteur.requetes), 1)
+
+    def test_file_alteree_isolee_avant_serialisation(self):
+        dossier = self.etat / "file"
+        dossier.mkdir(parents=True)
+        lots = ['{"findings":[null]}', '{"findings":[],"findings":[]}', '{"findings":[{"id_finding":[]}]}']
+        for i, texte in enumerate(lots):
+            (dossier / f"secret-{i}.json").write_text(texte, encoding="utf-8")
+        resultat = self.lancer("--session", SESSION_A)
+        self.assertEqual(resultat["code"], 0, resultat["stderr"])
+        self.assertNotIn("secret-", resultat["stderr"])
+        self.assertEqual(len(list((self.etat / "rejets").glob("*.json"))), len(lots))
+        self.assertEqual(nb_logs(self.collecteur), 2)
+
     def test_dry_run_ne_marque_ni_n_envoie(self):
         resultat = self.lancer("--dry-run")
         self.assertEqual(resultat["code"], 0, resultat["stderr"])

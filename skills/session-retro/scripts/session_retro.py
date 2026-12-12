@@ -4,7 +4,7 @@
 Une exécution :
 1. vide la file d'export locale vers le collecteur OTLP (s'il répond) ;
 2. choisit les sessions Copilot CLI terminées et pas encore analysées ;
-3. pour chacune : extraction déterministe, classification par le modèle local,
+3. pour chacune : extraction déterministe, classification via Copilot,
    validation stricte, mise en file des findings ;
 4. vide de nouveau la file.
 
@@ -13,7 +13,7 @@ résumé par session. Idempotence : une session analysée ne l'est plus jamais e
 un finding accepté par le collecteur n'est plus renvoyé.
 
 Options :
-  --dry-run   analyse et affiche la charge OTLP sans rien envoyer ni marquer
+  --dry-run   appelle Copilot et affiche la charge sans envoi OTLP ni marquage
   --status    affiche l'état local et quitte
   --digest ID affiche le résumé local d'une session (aucun appel au modèle)
 """
@@ -29,7 +29,7 @@ import sys
 import uuid
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
@@ -94,7 +94,8 @@ class Execution:
         self.id_dev = self.pseudo.dev(identifiant_dev(cfg.texte("SESSION_RETRO_DEV_ID_SOURCE")))
         self.bilan: Dict[str, int] = {
             "sessions_lues": 0, "sessions_analysees": 0, "sessions_sans_cible": 0, "sessions_en_echec": 0,
-            "sessions_en_cours": 0, "findings": 0, "tokens": 0, "exportes": 0,
+            "sessions_en_cours": 0, "sessions_reportees": 0, "cibles_analysees": 0, "appels_modele": 0,
+            "findings": 0, "tokens": 0, "exportes": 0, "lots_rejetes": 0,
         }
         self.findings_dry_run: List[Dict[str, Any]] = []
 
@@ -123,7 +124,13 @@ class Execution:
 
     def est_session_analyse(self, lue: Any) -> bool:
         repertoire = lue.repertoire_travail or ""
-        return bool(repertoire) and Path(repertoire).resolve().as_posix().startswith(self.travail.resolve().as_posix())
+        if not repertoire:
+            return False
+        try:
+            Path(repertoire).resolve().relative_to(self.travail.resolve())
+            return True
+        except (OSError, ValueError, RuntimeError):
+            return False
 
     # --- construction d'un finding
     def nom_exporte(self, nom: str) -> str:
@@ -146,7 +153,7 @@ class Execution:
                 "nom_hmac": nom_hmac,
                 "origine": cible.origine if cible.origine in ("integre", "personnel", "projet", "plugin", "distant") else "inconnue",
                 "declenchement": cible.declenchement,
-                "sha256": cible.sha256,
+                "sha256": None,
             },
             "type": brut["type"],
             "categorie": brut["categorie"],
@@ -157,14 +164,51 @@ class Execution:
         }
 
     # --- analyse
+    def classer(self, extraction: extract.Extraction, consignes: str) -> Tuple[List[Dict[str, Any]], List[str]]:
+        """Traite tous les lots ou aucun : ne jamais valider une session partielle."""
+        lots = extract.digests_bornes(extraction, self.cfg.extraits, self.cfg.entier("SESSION_RETRO_MAX_TOKENS_SESSION"),
+                                      llm.octets_disponibles(consignes))
+        prompts = [llm.construire_prompt(consignes, digest) for digest, _ in lots]
+        estimations = [extract.estimer_tokens(p) + MARGE_SORTIE_TOKENS for p in prompts]
+        if self.bilan["tokens"] + sum(estimations) > self.max_tokens:
+            raise extract.BudgetInsuffisant("plafond de tokens insuffisant pour la session complète")
+
+        par_ref = {c.ref: c for c in extraction.cibles}
+        findings: List[Dict[str, Any]] = []
+        for (digest, _), prompt, estimation in zip(lots, prompts, estimations):
+            if self.bilan["tokens"] + estimation > self.max_tokens:
+                raise extract.BudgetInsuffisant("plafond de tokens atteint après mesure de l'usage")
+            cibles = {c["ref"]: c for c in digest["cibles"]}
+            identifiant = str(uuid.uuid4())
+            self.etat.noter_analyse(identifiant)
+            self.etat.sauvegarder()  # exclure cet appel même en cas d'arrêt brutal
+            resultat = llm.analyser(
+                prompt, set(cibles), self.schema, identifiant,
+                binaire=self.cfg.texte("SESSION_RETRO_COPILOT_BIN"), racine=self.racine,
+                modele=self.cfg.texte("SESSION_RETRO_MODEL"), niveau_fusion=self.cfg.texte("SESSION_RETRO_FUSION_TIER"),
+                dossier_travail=self.travail, delai_s=self.cfg.entier("SESSION_RETRO_LLM_TIMEOUT_S"),
+            )
+            self.bilan["appels_modele"] += 1
+            self.bilan["tokens"] += resultat.tokens or estimation
+            if resultat.erreurs or resultat.sortie is None:
+                return [], resultat.erreurs or ["réponse absente"]
+            for brut in resultat.sortie["findings"]:
+                if not llm.constat_etaye(brut, cibles[brut["cible"]]):
+                    return [], ["constat non étayé par les indices de sa cible"]
+                finding = self.finding(extraction, par_ref[brut["cible"]], brut)
+                erreurs = valider(finding, self.schema)
+                if erreurs:
+                    return [], erreurs
+                findings.append(finding)
+        return findings, []
+
     def analyser(self, forcer: Optional[str] = None) -> None:
         consignes = llm.consignes_classification()
-        budget_session = self.cfg.entier("SESSION_RETRO_MAX_TOKENS_SESSION")
         analysees = 0
         for disque in self.candidates(forcer):
             if analysees >= self.max_sessions:
                 break
-            lue = copilot_format.lire_session(disque, self.racine)
+            lue = copilot_format.lire_session(disque, self.racine, self.cfg.extraits)
             self.bilan["sessions_lues"] += 1
             if self.est_session_analyse(lue):
                 self.etat.noter_analyse(lue.identifiant)
@@ -172,41 +216,24 @@ class Execution:
             if not forcer and not self.terminee(lue):
                 self.bilan["sessions_en_cours"] += 1
                 continue
-            extraction = extract.extraire(lue)
+            extraction = extract.extraire(lue, self.cfg.extraits)
             if not extraction.cibles:
                 self.bilan["sessions_sans_cible"] += 1
                 if not self.dry_run:
                     self.etat.marquer(lue.identifiant, "sans_cible")
                 continue
-            digest, _ = extract.digest_borne(extraction, self.cfg.extraits, budget_session)
-            prompt = llm.construire_prompt(consignes, digest)
-            estimation = extract.estimer_tokens(prompt) + MARGE_SORTIE_TOKENS
-            if self.bilan["tokens"] + estimation > self.max_tokens:
-                journal(f"plafond de tokens atteint ({self.max_tokens}) : les sessions restantes attendront.")
-                break
-            refs = {c["ref"] for c in digest["cibles"]}
-            identifiant = str(uuid.uuid4())
-            self.etat.noter_analyse(identifiant)
-            self.etat.sauvegarder()  # la session d'analyse est exclue même si le processus s'arrête ici
-            resultat = llm.analyser(
-                prompt, refs, self.schema, identifiant,
-                binaire=self.cfg.texte("SESSION_RETRO_COPILOT_BIN"),
-                racine=self.racine,
-                modele=self.cfg.texte("SESSION_RETRO_MODEL"),
-                niveau_fusion=self.cfg.texte("SESSION_RETRO_FUSION_TIER"),
-                dossier_travail=self.travail,
-                delai_s=self.cfg.entier("SESSION_RETRO_LLM_TIMEOUT_S"),
-            )
+            avant = self.bilan["appels_modele"]
+            try:
+                findings, erreurs = self.classer(extraction, consignes)
+            except extract.BudgetInsuffisant as exc:
+                self.bilan["sessions_reportees"] += 1
+                journal(f"session reportée : {exc}.")
+                if self.bilan["appels_modele"] > avant:
+                    analysees += 1
+                if self.max_tokens - self.bilan["tokens"] < extract.estimer_tokens(consignes) + MARGE_SORTIE_TOKENS:
+                    break
+                continue
             analysees += 1
-            self.bilan["tokens"] += resultat.tokens if resultat.tokens is not None else estimation
-            findings: List[Dict[str, Any]] = []
-            erreurs = list(resultat.erreurs)
-            if resultat.sortie is not None:
-                par_ref = {c.ref: c for c in extraction.cibles}
-                for brut in resultat.sortie["findings"]:
-                    finding = self.finding(extraction, par_ref[brut["cible"]], brut)
-                    erreurs += valider(finding, self.schema)
-                    findings.append(finding)
             if erreurs:
                 self.bilan["sessions_en_echec"] += 1
                 journal(f"session rejetée ({len(erreurs)} erreur(s)) : {erreurs[0]}")
@@ -215,6 +242,7 @@ class Execution:
                     self.etat.sauvegarder()
                 continue
             self.bilan["sessions_analysees"] += 1
+            self.bilan["cibles_analysees"] += len(extraction.cibles)
             self.bilan["findings"] += len(findings)
             if self.dry_run:
                 self.findings_dry_run.extend(findings)
@@ -230,20 +258,29 @@ class Execution:
         if "example.invalid" in self.cfg.texte("SESSION_RETRO_OTLP_ENDPOINT"):
             return None
         dernier = None
-        entetes = self.cfg.entetes_otlp()
-        configuration.avertir(self.cfg)
+        try:
+            configuration.hote_otlp(self.cfg.endpoint_logs())
+            entetes = self.cfg.entetes_otlp()
+            if not otlp.MOTIF_SERVICE.fullmatch(self.cfg.texte("SESSION_RETRO_SERVICE_NAME")):
+                raise ValueError
+        except (OSError, ValueError):
+            journal("export reporté : vérifier destination HTTPS, service et fichier d'en-têtes OTLP privé.")
+            return otlp.ResultatEnvoi(False, True, "configuration OTLP invalide")
         for chemin in self.file.fichiers():
             try:
-                findings = [f for f in self.file.lire(chemin) if not self.etat.deja_exporte(f.get("id_finding", ""))]
-            except (OSError, ValueError, KeyError):
-                self.file.rejeter(chemin)
-                continue
-            if not findings:
-                chemin.unlink()
-                continue
-            charge = otlp.charge_logs(findings, self.cfg.texte("SESSION_RETRO_SERVICE_NAME"), configuration.VERSION)
-            if otlp.verifier_charge(charge, self.schema):
-                journal(f"charge non conforme, mise de côté : {chemin.name}")
+                lot = self.file.lire(chemin)
+                if any(valider(f, self.schema) for f in lot):
+                    raise ValueError
+                findings = [f for f in lot if not self.etat.deja_exporte(f["id_finding"])]
+                if not findings:
+                    chemin.unlink()
+                    continue
+                charge = otlp.charge_logs(findings, self.cfg.texte("SESSION_RETRO_SERVICE_NAME"), configuration.VERSION)
+                if otlp.verifier_charge(charge, self.schema):
+                    raise ValueError
+            except (OSError, ValueError, KeyError, RecursionError, OverflowError):
+                journal("lot non conforme, mis de côté.")
+                self.bilan["lots_rejetes"] += 1
                 self.file.rejeter(chemin)
                 continue
             corps = json.dumps(charge, ensure_ascii=True, separators=(",", ":")).encode("ascii")
@@ -257,14 +294,15 @@ class Execution:
             if dernier.succes:
                 for finding in findings:
                     self.etat.noter_exporte(finding["id_finding"])
-                self.bilan["exportes"] += len(findings) - dernier.rejetes
+                self.bilan["exportes"] += len(findings)
                 chemin.unlink()
                 self.etat.sauvegarder()
             elif dernier.reprendre:
                 journal(f"export reporté : {dernier.message}")
                 break
             else:
-                journal(f"export refusé, fichier mis de côté : {dernier.message}")
+                self.bilan["lots_rejetes"] += 1
+                journal(f"export non confirmé, fichier mis de côté : {dernier.message}")
                 self.file.rejeter(chemin)
         return dernier
 
@@ -277,12 +315,15 @@ def afficher_statut(cfg: configuration.Config) -> int:
         statuts[entree.get("statut", "?")] = statuts.get(entree.get("statut", "?"), 0) + 1
     fichiers, en_attente = file.compter()
     rejets = len(list(file.rejets.glob("*.json"))) if file.rejets.is_dir() else 0
-    endpoint = cfg.endpoint_logs()
-    hote = endpoint.split("://", 1)[-1].split("/", 1)[0]
+    try:
+        hote = configuration.hote_otlp(cfg.endpoint_logs())
+    except ValueError:
+        hote = "invalide (export suspendu)"
     print(f"session-retro {configuration.VERSION}")
     print(f"Dossier d'état : {cfg.dossier_etat}")
     print(f"Collecteur OTLP : {hote}" + (" (valeur fictive, export désactivé)" if "example.invalid" in hote else ""))
     print(f"Modèle : {cfg.texte('SESSION_RETRO_MODEL')} {cfg.texte('SESSION_RETRO_FUSION_TIER')}".rstrip())
+    print("Extraits transmis à Copilot : " + ("oui" if cfg.extraits else "non"))
     derniere = etat.donnees.get("derniere_execution")
     if derniere:
         print(f"Dernière exécution : {derniere.get('le')} ({'simulation' if derniere.get('dry_run') else 'réelle'})")
@@ -316,7 +357,7 @@ def planification() -> str:
 
 def main(argv: Optional[List[str]] = None) -> int:
     parser = argparse.ArgumentParser(description="Rétrospective des sessions Copilot CLI, exportée en logs OTLP.")
-    parser.add_argument("--dry-run", action="store_true", help="analyser et afficher la charge OTLP sans envoyer ni marquer")
+    parser.add_argument("--dry-run", action="store_true", help="appeler Copilot et afficher la charge sans export OTLP ni marquage")
     parser.add_argument("--status", action="store_true", help="afficher l'état local et quitter")
     parser.add_argument("--digest", metavar="ID", help="afficher le résumé local d'une session, sans appel au modèle")
     parser.add_argument("--session", metavar="ID", help="analyser seulement cette session (même si elle est récente)")
@@ -335,9 +376,16 @@ def main(argv: Optional[List[str]] = None) -> int:
         if not sessions:
             journal("session introuvable")
             return CODE_ERREUR
-        extraction = extract.extraire(copilot_format.lire_session(sessions[0], racine))
-        digest, tokens = extract.digest_borne(extraction, cfg.extraits, cfg.entier("SESSION_RETRO_MAX_TOKENS_SESSION"))
-        print(json.dumps({"tokens_estimes": tokens, "digest": digest}, ensure_ascii=False, indent=2))
+        lue = copilot_format.lire_session(sessions[0], racine, cfg.extraits)
+        extraction = extract.extraire(lue, cfg.extraits)
+        try:
+            lots = extract.digests_bornes(extraction, cfg.extraits, cfg.entier("SESSION_RETRO_MAX_TOKENS_SESSION"),
+                                          llm.octets_disponibles(llm.consignes_classification()))
+        except extract.BudgetInsuffisant as exc:
+            journal(str(exc))
+            return CODE_CONFIG
+        sortie = [{"tokens_estimes": t, "digest": d} for d, t in lots]
+        print(json.dumps(sortie[0] if len(sortie) == 1 else {"lots": sortie}, ensure_ascii=False, indent=2))
         return CODE_OK
 
     with Verrou(cfg.dossier_etat / "session-retro.lock") as acquis:
@@ -355,24 +403,24 @@ def main(argv: Optional[List[str]] = None) -> int:
             return CODE_CONFIG
         configuration.avertir(cfg)
 
-        if not args.dry_run:
-            execution.vider_file()
-        execution.analyser(args.session)
         resultat = None if args.dry_run else execution.vider_file()
+        execution.analyser(args.session)
+        if not args.dry_run and not (resultat and resultat.reprendre):
+            resultat = execution.vider_file() or resultat
 
         if args.dry_run:
             charge = otlp.charge_logs(execution.findings_dry_run, cfg.texte("SESSION_RETRO_SERVICE_NAME"), configuration.VERSION)
             erreurs = otlp.verifier_charge(charge, execution.schema)
-            print(json.dumps(charge, ensure_ascii=False, indent=2))
             if erreurs:
                 journal("charge non conforme : " + erreurs[0])
                 return CODE_FUITE
+            print(json.dumps(charge, ensure_ascii=False, indent=2))
         execution.etat.donnees["derniere_execution"] = {"le": iso(maintenant()), "dry_run": args.dry_run, "bilan": execution.bilan}
         execution.etat.purger()
         execution.etat.sauvegarder()
         journal(
             "bilan : " + ", ".join(f"{k} {v}" for k, v in execution.bilan.items())
-            + (f" ; export : {otlp.resultat_texte(resultat)}" if not args.dry_run else " ; simulation, rien n'a été envoyé")
+            + (f" ; export : {otlp.resultat_texte(resultat)}" if not args.dry_run else " ; simulation, aucun envoi OTLP")
         )
     return CODE_OK
 

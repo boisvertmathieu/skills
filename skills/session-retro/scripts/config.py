@@ -12,13 +12,15 @@ fichiers en mode 600, jamais dans le dépôt.
 from __future__ import annotations
 
 import os
+import re
 import stat
 import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Dict, List, Optional
+from urllib.parse import urlsplit
 
-VERSION = "1.0.0"
+VERSION = "1.1.0"
 DOSSIER_SKILL = Path(__file__).resolve().parent.parent
 
 
@@ -56,9 +58,8 @@ DEFAUTS: Dict[str, str] = {
     "SESSION_RETRO_LOOKBACK_DAYS": "14",
     "SESSION_RETRO_IDLE_HOURS": "24",
     "SESSION_RETRO_MAX_TENTATIVES_ANALYSE": "3",
-    # Contenu envoyé au modèle local : 1 = résumé + courts extraits nettoyés,
-    # 0 = résumé déterministe seulement (aucun texte de la session).
-    "SESSION_RETRO_EXCERPTS": "1",
+    # Le résumé est transmis au service de modèles de Copilot. Extraits sur consentement uniquement.
+    "SESSION_RETRO_EXCERPTS": "0",
     # File locale d'export hors ligne.
     "SESSION_RETRO_QUEUE_MAX_FILES": "500",
     "SESSION_RETRO_QUEUE_MAX_DAYS": "30",
@@ -99,6 +100,23 @@ def verifier_permissions(chemin: Path) -> Optional[str]:
     return None
 
 
+def hote_otlp(url: str) -> str:
+    """Valide la destination, sans jamais inclure l'URL dans les diagnostics."""
+    if any(ord(c) <= 32 or ord(c) >= 127 or c in "\\?#" for c in url):
+        raise ValueError("URL OTLP invalide")
+    try:
+        adresse = urlsplit(url)
+        hote, port = adresse.hostname, adresse.port
+    except ValueError:
+        raise ValueError("URL OTLP invalide") from None
+    if not hote or adresse.username is not None or "%" in adresse.netloc or port == 0:
+        raise ValueError("URL OTLP invalide")
+    local = re.fullmatch(r"(?:127\.0\.0\.1|\[::1\])(?::[0-9]+)?", adresse.netloc)
+    if adresse.scheme != "https" and not (adresse.scheme == "http" and local):
+        raise ValueError("HTTPS requis hors boucle locale (127.0.0.1 ou [::1])")
+    return adresse.netloc
+
+
 @dataclass
 class Config:
     valeurs: Dict[str, str]
@@ -122,33 +140,32 @@ class Config:
 
     @property
     def extraits(self) -> bool:
-        return self.texte("SESSION_RETRO_EXCERPTS").strip() not in ("0", "false", "non", "")
+        return self.texte("SESSION_RETRO_EXCERPTS").strip() == "1"
 
     def endpoint_logs(self) -> str:
         base = self.texte("SESSION_RETRO_OTLP_ENDPOINT").rstrip("/")
         return base if base.endswith("/v1/logs") else base + "/v1/logs"
 
     def entetes_otlp(self) -> Dict[str, str]:
-        """En-têtes HTTP de l'export : fichier d'en-têtes, sinon OTEL_EXPORTER_OTLP_HEADERS."""
-        brut = ""
+        """Uniquement le fichier dédié : ne jamais réutiliser les en-têtes OTEL du poste."""
         fichier = self.chemin("SESSION_RETRO_OTLP_HEADERS_FILE")
-        if fichier.is_file():
-            alerte = verifier_permissions(fichier)
-            if alerte:
-                self.avertissements.append(alerte)
-            brut = ",".join(
-                ligne.strip()
-                for ligne in fichier.read_text(encoding="utf-8").splitlines()
-                if ligne.strip() and not ligne.strip().startswith("#")
-            )
-        elif os.environ.get("OTEL_EXPORTER_OTLP_HEADERS"):
-            brut = os.environ["OTEL_EXPORTER_OTLP_HEADERS"]
+        if not fichier.exists():
+            return {}
+        if not fichier.is_file() or verifier_permissions(fichier):
+            raise ValueError("fichier d'en-têtes OTLP non privé")
+        reserves = {"host", "content-length", "content-type", "content-encoding", "transfer-encoding",
+                    "user-agent", "proxy-authorization", "connection"}
         entetes: Dict[str, str] = {}
-        for paire in brut.split(","):
-            if "=" in paire:
-                nom, valeur = paire.split("=", 1)
-                if nom.strip():
-                    entetes[nom.strip()] = valeur.strip()
+        for ligne in fichier.read_text(encoding="utf-8").splitlines():
+            if not ligne.strip() or ligne.lstrip().startswith("#"):
+                continue
+            nom, _, valeur = ligne.partition("=")
+            nom, valeur = nom.strip(), valeur.strip()
+            if (not re.fullmatch(r"[A-Za-z0-9-]+", nom) or nom.lower() in reserves
+                    or not re.fullmatch(r"[ -~]+", valeur)):
+                raise ValueError("en-tête OTLP invalide ou réservé")
+            reserves.add(nom.lower())
+            entetes[nom] = valeur
         return entetes
 
     def noms_autorises(self) -> List[str]:
@@ -171,6 +188,8 @@ def charger(fichier: Optional[Path] = None) -> Config:
         if cle in os.environ:
             valeurs[cle] = os.environ[cle]
     config = Config(valeurs)
+    if config.extraits:
+        config.avertissements.append("extraits activés : le résumé destiné à Copilot peut contenir du texte de session.")
     if "example.invalid" in config.texte("SESSION_RETRO_OTLP_ENDPOINT"):
         config.avertissements.append(
             "SESSION_RETRO_OTLP_ENDPOINT est encore la valeur fictive : l'export ira dans la file locale."

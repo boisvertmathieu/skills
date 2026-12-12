@@ -1,7 +1,6 @@
 """Extracteur déterministe et lecture du format, sur les fixtures synthétiques."""
 from __future__ import annotations
 
-import hashlib
 import json
 import shutil
 import sqlite3
@@ -16,9 +15,9 @@ import copilot_format
 import extract
 
 
-def lire(identifiant: str, racine: Path = FIXTURES):
+def lire(identifiant: str, racine: Path = FIXTURES, extraits: bool = False):
     session = next(s for s in copilot_format.lister_sessions(racine) if s.identifiant == identifiant)
-    return copilot_format.lire_session(session, racine)
+    return copilot_format.lire_session(session, racine, extraits)
 
 
 class TestLectureFormat(unittest.TestCase):
@@ -30,6 +29,29 @@ class TestLectureFormat(unittest.TestCase):
         lue = lire(SESSION_A)
         self.assertEqual(lue.lignes_illisibles, 1)
         self.assertNotIn("texte éphémère", json.dumps([f.champs for f in lue.faits], ensure_ascii=False))
+
+    def test_texte_des_messages_non_conserve_par_defaut(self):
+        for extraits in (False, True):
+            lue = lire(SESSION_A, extraits=extraits)
+            textes = [f.get("texte") for f in lue.faits if f.genre.startswith("message_")]
+            self.assertEqual(any(textes), extraits)
+
+    def test_outil_herite_du_contexte_de_demarrage(self):
+        with tempfile.TemporaryDirectory() as temp:
+            racine = Path(temp)
+            dossier = racine / "session-state" / "test"
+            dossier.mkdir(parents=True)
+            evenements = [
+                {"type": "subagent.started", "data": {"agentName": "task", "toolCallId": "x"}},
+                {"type": "tool.execution_start", "agentId": "x", "data": {"toolCallId": "y", "toolName": "bash"}},
+                {"type": "tool.execution_complete", "data": {"toolCallId": "y"}},
+                {"type": "subagent.completed", "data": {"toolCallId": "x"}},
+            ]
+            (dossier / "events.jsonl").write_text("\n".join(map(json.dumps, evenements)), encoding="utf-8")
+            cible, = extract.extraire(lire("test", racine)).cibles
+            self.assertEqual(cible.compteurs["appels_outils"], 1)
+            self.assertEqual(cible.compteurs["echecs_outils"], 0)
+            self.assertEqual(cible.signaux["outils_indetermines"], 1)
 
     def test_session_terminee_par_shutdown(self):
         self.assertTrue(lire(SESSION_A).terminee)
@@ -98,8 +120,7 @@ class TestExtracteur(unittest.TestCase):
         skill, agent = extraction.cibles
         self.assertEqual(skill.origine, "personnel")
         self.assertEqual(skill.declenchement, "agent")
-        contenu = "---\nname: generateur-tests\ndescription: Génère des tests unitaires.\n---\nLance pytest-gen sur le module.\n"
-        self.assertEqual(skill.sha256, hashlib.sha256(contenu.encode("utf-8")).hexdigest())
+        self.assertEqual(skill.signaux["serie_echecs_max"], 2)
         self.assertEqual(skill.compteurs, {
             "invocations": 1, "appels_outils": 2, "echecs_outils": 2, "refus_permission": 0,
             "messages_utilisateur": 1, "interruptions": 0, "erreurs": 0, "duree_s": 44, "tokens": 1500,
@@ -118,8 +139,7 @@ class TestExtracteur(unittest.TestCase):
         extraction = extract.extraire(lire(SESSION_C))
         choisi, tache = extraction.cibles
         self.assertEqual((choisi.nom, choisi.origine, choisi.declenchement), ("revue-securite", "personnel", "utilisateur"))
-        definition = (FIXTURES / "agents" / "revue-securite.agent.md").read_bytes()
-        self.assertEqual(choisi.sha256, hashlib.sha256(definition).hexdigest())
+        self.assertEqual(tache.signaux["agents_echoues"], 1)
         self.assertEqual(choisi.compteurs["refus_permission"], 1)
         self.assertEqual(choisi.compteurs["interruptions"], 1)
         self.assertEqual(choisi.compteurs["appels_outils"], 0)  # l'outil du sous-agent ne compte pas ici
@@ -140,25 +160,29 @@ class TestExtracteur(unittest.TestCase):
             self.assertEqual(temps, sorted(temps))
 
     def test_extraits_nettoyes(self):
-        texte = json.dumps(extract.extraire(lire(SESSION_A)).digest(), ensure_ascii=False)
-        texte += json.dumps(extract.extraire(lire(SESSION_C)).digest(), ensure_ascii=False)
+        texte = json.dumps(extract.extraire(lire(SESSION_A, extraits=True), True).digest(True), ensure_ascii=False)
+        texte += json.dumps(extract.extraire(lire(SESSION_C, extraits=True), True).digest(True), ensure_ascii=False)
+        self.assertIn("pytest-gen", texte)
         for interdit in ("ghp_AAAA", "alice@example.com", "hunter2", "Sup3rS3cret", "AKIAABCDEFGHIJKLMNOP",
                          "sk-ABCDEFGH", "user:pa55", "/home/alice"):
             self.assertNotIn(interdit, texte)
 
     def test_sans_extraits(self):
-        digest = extract.extraire(lire(SESSION_A)).digest(extraits=False)
-        self.assertNotIn("extrait", json.dumps(digest))
-        self.assertNotIn("pytest-gen", json.dumps(digest))
+        digest = extract.extraire(lire(SESSION_A), True).digest(extraits=False)
+        for interdit in ("extrait", "pytest-gen", "generateur-tests", "bash", "explore", "grep"):
+            self.assertNotIn(interdit, json.dumps(digest))
 
     def test_digest_borne(self):
-        extraction = extract.extraire(lire(SESSION_A))
-        complet, taille = extract.digest_borne(extraction, True, 100000)
+        extraction = extract.extraire(lire(SESSION_A), True)
+        [(complet, taille)] = extract.digests_bornes(extraction, True, 100000, 100000)
         self.assertIn("extrait", json.dumps(complet))
-        reduit, taille_reduite = extract.digest_borne(extraction, True, 250)
-        self.assertLessEqual(taille_reduite, taille)
-        self.assertNotIn("extrait", json.dumps(reduit))
-        self.assertTrue(all("compteurs" in c for c in reduit["cibles"]))
+        lots = extract.digests_bornes(extraction, True, 250, 100000)
+        self.assertEqual([c["ref"] for d, _ in lots for c in d["cibles"]], ["c1", "c2"])
+        for reduit, taille_reduite in lots:
+            self.assertLessEqual(taille_reduite, min(taille, 250))
+            self.assertTrue(all("compteurs" in c for c in reduit["cibles"]))
+        with self.assertRaises(extract.BudgetInsuffisant):
+            extract.digests_bornes(extraction, True, 10, 100000)
 
     def test_nettoyer(self):
         self.assertEqual(extract.nettoyer("Bearer abcdefghijklmnop"), "Bearer [secret]")

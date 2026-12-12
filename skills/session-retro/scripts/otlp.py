@@ -20,10 +20,12 @@ import time
 import urllib.error
 import urllib.request
 from datetime import datetime, timedelta, timezone
+from http.client import HTTPException
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
-from validate import valider
+from config import hote_otlp
+from validate import charger_json_strict, valider
 
 PREFIXE = "session_retro."
 NOM_EVENEMENT = "session_retro.finding"
@@ -62,7 +64,8 @@ def enregistrement(finding: Dict[str, Any]) -> Dict[str, Any]:
     for champ in CHAMPS_TEXTE:
         attributs.append(_attribut(PREFIXE + champ, finding[champ]))
     for champ in CHAMPS_CIBLE:
-        if finding["cible"][champ] is not None:
+        # Ne pas réexporter les empreintes non salées des anciennes files.
+        if champ != "sha256" and finding["cible"][champ] is not None:
             attributs.append(_attribut(f"{PREFIXE}cible.{champ}", finding["cible"][champ]))
     attributs.append(_attribut(PREFIXE + "suggestions", list(finding["suggestions"])))
     attributs.append(_attribut(PREFIXE + "confiance", float(finding["confiance"])))
@@ -106,7 +109,8 @@ def _valeur(attribut: Dict[str, Any]) -> Any:
         return valeur
     if genre == "boolValue" and isinstance(valeur, bool):
         return valeur
-    if genre == "arrayValue" and isinstance(valeur, dict) and set(valeur) == {"values"}:
+    if (genre == "arrayValue" and isinstance(valeur, dict) and set(valeur) == {"values"}
+            and isinstance(valeur["values"], list)):
         sortie = []
         for element in valeur["values"]:
             if not (isinstance(element, dict) and set(element) == {"stringValue"} and isinstance(element["stringValue"], str)):
@@ -123,12 +127,15 @@ def findings_depuis_charge(charge: Dict[str, Any]) -> List[Dict[str, Any]]:
     ressource = charge["resourceLogs"][0]
     if set(ressource) != {"resource", "scopeLogs"} or set(ressource["resource"]) != {"attributes"}:
         raise ValueError("structure resource inattendue")
-    attributs_ressource = {a["key"]: _valeur(a) for a in ressource["resource"]["attributes"]}
+    attributs = ressource["resource"]["attributes"]
+    if not isinstance(attributs, list) or len(attributs) != 2 or any(set(a) != {"key", "value"} for a in attributs):
+        raise ValueError("structure des attributs de ressource inattendue")
+    attributs_ressource = {a["key"]: _valeur(a) for a in attributs}
     if set(attributs_ressource) != {"service.name", "service.version"}:
         raise ValueError("attributs de ressource inattendus")
-    if not MOTIF_SERVICE.match(str(attributs_ressource["service.name"])):
+    if not MOTIF_SERVICE.match(attributs_ressource["service.name"]):
         raise ValueError("service.name non conforme")
-    if not MOTIF_VERSION.match(str(attributs_ressource["service.version"])):
+    if not MOTIF_VERSION.match(attributs_ressource["service.version"]):
         raise ValueError("service.version non conforme")
     if len(ressource["scopeLogs"]) != 1 or set(ressource["scopeLogs"][0]) != {"scope", "logRecords"}:
         raise ValueError("structure scopeLogs inattendue")
@@ -136,6 +143,8 @@ def findings_depuis_charge(charge: Dict[str, Any]) -> List[Dict[str, Any]]:
     if portee["scope"] != {"name": "session-retro", "version": attributs_ressource["service.version"]}:
         raise ValueError("scope inattendu")
 
+    if not isinstance(portee["logRecords"], list):
+        raise ValueError("logRecords doit être une liste")
     findings = []
     cles_enregistrement = {"timeUnixNano", "observedTimeUnixNano", "severityNumber", "severityText", "body", "attributes"}
     for log in portee["logRecords"]:
@@ -153,7 +162,7 @@ def findings_depuis_charge(charge: Dict[str, Any]) -> List[Dict[str, Any]]:
             if not cle.startswith(PREFIXE):
                 raise ValueError("attribut hors espace de noms")
             nom = cle[len(PREFIXE):]
-            if nom.startswith("cible.") and nom[6:] in CHAMPS_CIBLE:
+            if nom.startswith("cible.") and nom[6:] in CHAMPS_CIBLE and nom != "cible.sha256":
                 finding["cible"][nom[6:]] = valeur
             elif nom.startswith("compteurs."):
                 finding["compteurs"][nom[len("compteurs."):]] = valeur
@@ -173,8 +182,8 @@ def verifier_charge(charge: Dict[str, Any], schema: Dict[str, Any]) -> List[str]
     """Erreurs bloquantes d'une charge OTLP (liste vide si elle peut partir)."""
     try:
         findings = findings_depuis_charge(charge)
-    except (ValueError, KeyError, TypeError, AttributeError) as exc:
-        return [f"charge OTLP non conforme : {exc}"]
+    except (ValueError, KeyError, TypeError, AttributeError, IndexError, OverflowError):
+        return ["charge OTLP non conforme"]
     erreurs = []
     for i, finding in enumerate(findings):
         erreurs += [f"logRecords[{i}] {e}" for e in valider(finding, schema)]
@@ -182,6 +191,13 @@ def verifier_charge(charge: Dict[str, Any], schema: Dict[str, Any]) -> List[str]
 
 
 # --- Envoi HTTP
+
+
+class _SansRedirection(urllib.request.HTTPRedirectHandler):
+    """Ne transférer ni données ni en-têtes vers une autre destination."""
+
+    def redirect_request(self, *args: Any, **kwargs: Any) -> None:
+        return None
 
 
 class ResultatEnvoi:
@@ -202,9 +218,15 @@ def envoyer(
 ) -> ResultatEnvoi:
     """POST OTLP/HTTP JSON avec reprises (erreurs réseau, 408, 429, 5xx)."""
     attente = attente or time.sleep
-    if not url.lower().startswith(("https://", "http://")):
-        return ResultatEnvoi(False, False, "endpoint OTLP invalide")
-    contexte = ssl.create_default_context(cafile=fichier_ca or None) if url.lower().startswith("https://") else None
+    try:
+        hote_otlp(url)
+        local = url.lower().startswith("http://")
+        contexte = None if local else ssl.create_default_context(cafile=fichier_ca or None)
+    except (ValueError, OSError):
+        return ResultatEnvoi(False, True, "destination ou autorité de certification OTLP invalide")
+    # Une requête HTTP locale ne doit pas transiter par un proxy du poste.
+    proxy = urllib.request.ProxyHandler({}) if local else urllib.request.ProxyHandler()
+    client = urllib.request.build_opener(proxy, _SansRedirection(), urllib.request.HTTPSHandler(context=contexte))
     en_tetes = {"Content-Type": "application/json", "User-Agent": "session-retro"}
     en_tetes.update(entetes)
     if compression == "gzip":
@@ -216,17 +238,23 @@ def envoyer(
             attente(min(30.0, 2.0 ** (essai - 1)))
         requete = urllib.request.Request(url, data=corps, headers=en_tetes, method="POST")
         try:
-            with urllib.request.urlopen(requete, timeout=delai_s, context=contexte) as reponse:
+            with client.open(requete, timeout=delai_s) as reponse:
                 contenu = reponse.read(65536)
-                rejetes = 0
                 try:
-                    partiel = json.loads(contenu or b"{}").get("partialSuccess") or {}
-                    rejetes = int(partiel.get("rejectedLogRecords") or 0)
-                except (ValueError, AttributeError, TypeError):
-                    rejetes = 0
-                return ResultatEnvoi(True, False, f"HTTP {reponse.status}", rejetes)
+                    partiel = json.loads(contenu or b"{}").get("partialSuccess", {})
+                    nombre = partiel.get("rejectedLogRecords", 0)
+                    if not re.fullmatch(r"[0-9]{1,19}", str(nombre)):
+                        raise ValueError
+                    rejetes = int(nombre)
+                except (ValueError, AttributeError, TypeError, RecursionError):
+                    return ResultatEnvoi(False, False, "réponse OTLP illisible")
+                if rejetes:
+                    # OTLP ne donne pas les identifiants refusés. Pas de rejeu automatique.
+                    return ResultatEnvoi(False, False, f"succès partiel ({rejetes} rejet(s))", rejetes)
+                return ResultatEnvoi(True, False, f"HTTP {reponse.status}")
         except urllib.error.HTTPError as exc:
             dernier = f"HTTP {exc.code}"
+            exc.close()
             if exc.code not in CODES_REPRISE:
                 # 400/413 : cette charge est refusée et ne passera jamais.
                 # Autres 4xx (401, 403, 404, 415…) : configuration à corriger, la file attend.
@@ -234,7 +262,7 @@ def envoyer(
             delai = exc.headers.get("Retry-After") if exc.headers else None
             if delai and delai.isdigit():
                 attente(min(30.0, float(delai)))
-        except (urllib.error.URLError, OSError, ssl.SSLError) as exc:
+        except (urllib.error.URLError, OSError, HTTPException, ValueError) as exc:
             dernier = f"réseau : {type(exc).__name__}"
     return ResultatEnvoi(False, True, dernier)
 
@@ -265,7 +293,11 @@ class File:
         return sorted(p for p in self.dossier.glob("*.json") if not p.name.startswith("."))
 
     def lire(self, chemin: Path) -> List[Dict[str, Any]]:
-        return json.loads(chemin.read_text(encoding="utf-8"))["findings"]
+        lot = charger_json_strict(chemin.read_text(encoding="utf-8"))
+        if (not isinstance(lot, dict) or set(lot) != {"findings"} or not isinstance(lot["findings"], list)
+                or not all(isinstance(f, dict) for f in lot["findings"])):
+            raise ValueError("lot de findings illisible")
+        return lot["findings"]
 
     def rejeter(self, chemin: Path) -> None:
         self.rejets.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -290,7 +322,7 @@ class File:
         for chemin in fichiers:
             try:
                 total += len(self.lire(chemin))
-            except (OSError, ValueError, KeyError):
+            except (OSError, ValueError, RecursionError):
                 pass
         return len(fichiers), total
 

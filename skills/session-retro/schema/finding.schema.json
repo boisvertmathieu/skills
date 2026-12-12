@@ -70,7 +70,7 @@
         "declenchement": { "enum": ["utilisateur", "agent", "contexte", "inconnu"] },
         "sha256": {
           "$ref": "#/$defs/sha256",
-          "description": "SHA-256 du contenu de la définition (SKILL.md ou fichier d'agent) au moment de l'utilisation, ou null s'il est introuvable."
+          "description": "Champ historique : les nouveaux findings le mettent à null et l'export omet toute empreinte, y compris pour les anciennes files."
         }
       }
     },
@@ -240,14 +240,14 @@
       "properties": {
         "cible": {
           "type": "string",
-          "pattern": "^c[1-9][0-9]{0,2}$",
+          "pattern": "^c[1-9][0-9]{0,8}$",
           "description": "Référence d'une cible du résumé (c1, c2…). Le script la remplace par la cible réelle."
         },
         "type": { "$ref": "#/$defs/type_observation" },
         "categorie": { "$ref": "#/$defs/categorie" },
         "suggestions": { "$ref": "#/$defs/suggestions" },
         "severite": { "$ref": "#/$defs/severite" },
-        "confiance": { "$ref": "#/$defs/confiance" }
+        "confiance": { "$ref": "#/$defs/confiance", "minimum": 0.3 }
       },
       "allOf": [{ "$ref": "#/$defs/coherence" }]
     },

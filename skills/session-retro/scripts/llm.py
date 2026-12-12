@@ -1,4 +1,4 @@
-"""Classification par le modèle, en local, avec `copilot -p`.
+"""Classification par le service de modèles de Copilot via `copilot -p`.
 
 Le prompt est composé des consignes de classification de SKILL.md (section
 balisée) et du résumé déterministe d'une session. Le modèle ne reçoit aucun
@@ -7,7 +7,6 @@ $defs/sortie_modele. Toute autre réponse est rejetée.
 """
 from __future__ import annotations
 
-import json
 import os
 import shutil
 import subprocess
@@ -17,6 +16,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Set, Tuple
 
 import copilot_format
+from extract import json_compact
 from validate import charger_json_strict, valider
 
 DOSSIER_SKILL = Path(__file__).resolve().parent.parent
@@ -40,7 +40,7 @@ def consignes_classification(chemin: Path = DOSSIER_SKILL / "SKILL.md") -> str:
 
 
 def construire_prompt(consignes: str, digest: Dict[str, Any]) -> str:
-    resume = json.dumps(digest, ensure_ascii=False, indent=1, sort_keys=True)
+    resume = json_compact(digest)
     return (
         f"{consignes}\n\n"
         "## Résumé de la session à classer\n\n"
@@ -49,6 +49,38 @@ def construire_prompt(consignes: str, digest: Dict[str, Any]) -> str:
         f"```json\n{resume}\n```\n\n"
         "Réponds maintenant par un seul objet JSON conforme à sortie_modele, sans texte autour."
     )
+
+
+def octets_disponibles(consignes: str) -> int:
+    return TAILLE_ARGUMENT_MAX - len(construire_prompt(consignes, {}).encode("utf-8")) + len("{}")
+
+
+def constat_etaye(finding: Dict[str, Any], cible: Dict[str, Any]) -> bool:
+    """Écarte les contradictions vérifiables sans déduire le sens d'un message absent."""
+    compteurs = cible["compteurs"]
+    signaux = cible["signaux"]
+    type_ = finding["type"]
+    if "AUCUNE_ACTION" in finding["suggestions"] and len(finding["suggestions"]) != 1:
+        return False
+    if type_ == "blocage_permission":
+        return compteurs["refus_permission"] > 0
+    if type_ == "interruption_utilisateur":
+        return compteurs["interruptions"] > 0
+    if type_ == "echec_execution":
+        return compteurs["echecs_outils"] + compteurs["erreurs"] > 0
+    if type_ == "bonne_delegation":
+        return cible["type"] == "agent" and signaux.get("agents_termines", 0) > 0
+    if type_ == "reussite_directe":
+        obstacles = ("echecs_outils", "erreurs", "interruptions", "refus_permission")
+        return (not any(compteurs[k] for k in obstacles)
+                and not signaux.get("agents_sans_fin") and not signaux.get("outils_indetermines")
+                and any(e["e"] in ("outil_ok", "agent_fin", "reponse_finale") for e in cible["chronologie"]))
+    if type_ in ("resultat_incorrect", "consigne_ignoree", "declenchement_inapproprie"):
+        return any(e["e"] in ("message_utilisateur", "reaction_utilisateur") and e.get("extrait")
+                   for e in cible["chronologie"])
+    if type_ == "boucle_ou_repetition":
+        return signaux.get("serie_echecs_max", 0) >= 2 or compteurs["invocations"] >= 2
+    return True
 
 
 def lire_reponse(texte: str, schema: Dict[str, Any], refs: Set[str]) -> Tuple[Optional[Dict[str, Any]], List[str]]:
@@ -62,7 +94,7 @@ def lire_reponse(texte: str, schema: Dict[str, Any], refs: Set[str]) -> Tuple[Op
         return None, ["la réponse n'est pas un objet JSON seul"]
     try:
         sortie = charger_json_strict(brut)
-    except ValueError:
+    except (ValueError, RecursionError):
         return None, ["JSON invalide"]
     erreurs = valider(sortie, schema, "sortie_modele")
     if erreurs:
@@ -88,7 +120,7 @@ class ResultatAnalyse:
 
 def _environnement() -> Dict[str, str]:
     """Environnement du processus d'analyse : sans OpenTelemetry, pour ne pas compter l'analyse elle-même."""
-    env = {k: v for k, v in os.environ.items() if not (k.startswith("OTEL_") or k.startswith("COPILOT_OTEL_"))}
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("OTEL_", "COPILOT_OTEL_", "SESSION_RETRO_"))}
     env["NO_COLOR"] = "1"
     return env
 
@@ -119,20 +151,19 @@ def appeler_copilot(
             capture_output=True,
             text=True,
             timeout=delai_s,
-            env=_environnement(),
+            env={**_environnement(), "COPILOT_HOME": str(racine)},
             check=False,
         )
+        tokens = copilot_format.tokens_usage(fichier_usage)
     except FileNotFoundError as exc:
-        raise ErreurAnalyse(f"binaire introuvable : {binaire}") from exc
+        raise ErreurAnalyse("binaire Copilot introuvable") from exc
     except subprocess.TimeoutExpired as exc:
         raise ErreurAnalyse(f"délai dépassé ({delai_s} s)") from exc
+    except (OSError, UnicodeError) as exc:
+        raise ErreurAnalyse("échec de l'appel à Copilot") from exc
     finally:
         shutil.rmtree(travail, ignore_errors=True)
-    tokens = copilot_format.tokens_usage(fichier_usage)
-    try:
-        fichier_usage.unlink()
-    except OSError:
-        pass
+        fichier_usage.unlink(missing_ok=True)
     if resultat.returncode != 0:
         raise ErreurAnalyse(f"copilot a terminé avec le code {resultat.returncode}")
     return resultat.stdout, tokens, identifiant
