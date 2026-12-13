@@ -20,7 +20,7 @@ from pathlib import Path
 from typing import Dict, List, Optional
 from urllib.parse import urlsplit
 
-VERSION = "1.1.0"
+VERSION = "1.2.0"
 DOSSIER_SKILL = Path(__file__).resolve().parent.parent
 AVERTISSEMENT_ENDPOINT_FICTIF = (
     "SESSION_RETRO_OTLP_ENDPOINT est encore la valeur fictive : l'export ira dans la file locale."
@@ -70,11 +70,12 @@ DEFAUTS: Dict[str, str] = {
     "SESSION_RETRO_HMAC_KEY_FILE": str(DOSSIER_CONFIG / "hmac.key"),
     "SESSION_RETRO_DEV_ID_SOURCE": "git-email",
     "SESSION_RETRO_NOMS_AUTORISES_FILE": str(DOSSIER_CONFIG / "noms-autorises.txt"),
-    # Copilot CLI (harness WSL par défaut, modèle Copilot Fusion High).
+    # Copilot CLI (modèle Copilot Fusion High).
     "SESSION_RETRO_COPILOT_BIN": "copilot",
     "SESSION_RETRO_COPILOT_HOME": "",
+    "SESSION_RETRO_GITHUB_HOME": "~/.github",
+    "SESSION_RETRO_DEFINITION_EXCERPTS": "0",
     "SESSION_RETRO_EXTRA_PATH": "",
-    "SESSION_RETRO_WSL_DISTRO": "",
     "SESSION_RETRO_MODEL": "fusion",
     "SESSION_RETRO_FUSION_TIER": "high",
     "SESSION_RETRO_LLM_TIMEOUT_S": "600",
@@ -191,6 +192,10 @@ class Config:
         return self.texte("SESSION_RETRO_EXCERPTS").strip() == "copilot"
 
     @property
+    def extraits_definitions(self) -> bool:
+        return self.texte("SESSION_RETRO_DEFINITION_EXCERPTS").strip() == "copilot"
+
+    @property
     def modele(self) -> str:
         return normaliser_modele(self.texte("SESSION_RETRO_MODEL"))
 
@@ -256,6 +261,12 @@ def charger(fichier: Optional[Path] = None) -> Config:
     valeurs["SESSION_RETRO_MODEL"] = normaliser_modele(valeurs["SESSION_RETRO_MODEL"])
     valeurs["SESSION_RETRO_FUSION_TIER"] = valeurs["SESSION_RETRO_FUSION_TIER"].strip().lower()
     config = Config(valeurs, dossier_configuration=chemin_fichier.parent)
+    if not config.chemin("SESSION_RETRO_GITHUB_HOME").is_absolute():
+        raise ErreurConfig("SESSION_RETRO_GITHUB_HOME doit être un chemin absolu ou commencer par ~/.")
+    if config.extraits_definitions:
+        config.avertissements.append("Copilot peut recevoir des passages des définitions locales.")
+    elif config.texte("SESSION_RETRO_DEFINITION_EXCERPTS").strip() != "0":
+        config.avertissements.append("SESSION_RETRO_DEFINITION_EXCERPTS ignoré, passages désactivés.")
     if config.extraits:
         config.avertissements.append("extraits activés : le résumé destiné à Copilot peut contenir du texte de session.")
     elif config.texte("SESSION_RETRO_EXCERPTS").strip() != "0":

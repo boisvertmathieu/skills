@@ -1,0 +1,4 @@
+{"session":"a","attendus":[{"cible":"c1","type":"echec_execution","categorie":"amelioration","suggestions":["COMMANDE_A_CORRIGER"]}]}
+{"session":"b","attendus":[{"cible":"c1","type":"boucle_ou_repetition","categorie":"erreur","suggestions":["COMMANDE_A_CORRIGER","CRITERES_ARRET_A_DEFINIR"]}]}
+{"session":"c","attendus":[]}
+{"session":"d","attendus":[]}

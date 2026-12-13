@@ -8,10 +8,10 @@ Genres de faits (Fait.genre) et champs utilisés :
 - debut                : modele
 - fin                  : normale (bool)
 - message_utilisateur  : texte
-- message_assistant    : texte, a_texte (bool, défaut True), agent
-- skill                : nom, origine, declenchement, agent
+- message_assistant    : texte, a_texte (bool, défaut True), agent, rang
+- skill                : nom, origine, declenchement, agent, chemin_declare, empreinte (comparaison locale)
 - agent_debut          : nom, appel, instance (facultatif), agent
-- agent_fin            : nom, appel, instance (facultatif), succes, annule, duree_ms, tokens, appels_outils, texte (erreur)
+- agent_fin            : nom, appel, instance (facultatif), succes, annule, duree_ms, tokens, appels_outils, texte (erreur), rang
 - agent_selection      : nom          (agent personnalisé choisi pour la session principale)
 - agent_deselection    : —
 - outil                : nom, appel, succes (bool ou None), texte (erreur), agent ; au lancement si connu.

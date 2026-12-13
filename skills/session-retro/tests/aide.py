@@ -106,6 +106,8 @@ class TestAvecEnvironnement(unittest.TestCase):
             "SESSION_RETRO_CONFIG": str(self.config / "config.env"),
             "SESSION_RETRO_STATE_DIR": str(self.etat),
             "SESSION_RETRO_COPILOT_HOME": str(self.racine),
+            "SESSION_RETRO_GITHUB_HOME": str(self.temp / ".github"),
+            "SESSION_RETRO_DEFINITION_EXCERPTS": "0",
             "SESSION_RETRO_COPILOT_BIN": str(faux),
             "SESSION_RETRO_HMAC_KEY_FILE": str(self.config / "hmac.key"),
             "SESSION_RETRO_NOMS_AUTORISES_FILE": str(self.config / "noms-autorises.txt"),

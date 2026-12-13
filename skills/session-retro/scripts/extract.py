@@ -6,8 +6,9 @@ import math
 import re
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Set, Tuple
 
+from definitions import Catalogue, noter_terme
 from modele import Fait, SessionLue
 
 COMPTEURS = (
@@ -182,16 +183,20 @@ class Cible:
     compteurs: Dict[str, int] = field(default_factory=lambda: {c: 0 for c in COMPTEURS})
     signaux: Dict[str, int] = field(default_factory=dict)
     chronologie: List[Dict[str, Any]] = field(default_factory=list)
+    definition: Dict[str, Any] = field(default_factory=dict)
 
-    def digest(self, extraits: bool, maximum: int) -> Dict[str, Any]:
+    def digest(self, extraits: bool, maximum: int, passages: bool = True) -> Dict[str, Any]:
         # Ni le nom de la cible ni celui des outils ne sont nécessaires au classement.
         chronologie = _borner(self.chronologie, maximum)
         if not extraits:
             chronologie = [{k: v for k, v in e.items() if k != "extrait"} for e in chronologie]
-        return {
+        resultat = {
             "ref": self.ref, "type": self.type, "origine": self.origine, "declenchement": self.declenchement,
             "compteurs": dict(self.compteurs), "signaux": dict(self.signaux), "chronologie": chronologie,
         }
+        if self.definition:
+            resultat["definition"] = {k: v for k, v in self.definition.items() if passages or k != "passages"}
+        return resultat
 
 
 @dataclass
@@ -223,6 +228,8 @@ class _Occurrence:
     faits: List[Fait] = field(default_factory=list)
     bilan_agent: Optional[Fait] = None
     reaction: Optional[Fait] = None
+    demande: Optional[Fait] = None
+    reponse: Optional[Fait] = None
 
 
 def _occurrences(session: SessionLue) -> Tuple[List[_Occurrence], int]:
@@ -236,6 +243,7 @@ def _occurrences(session: SessionLue) -> Tuple[List[_Occurrence], int]:
     ambigus: set = set()
     non_attribues = 0
     termines: List[_Occurrence] = []
+    demande: Optional[Fait] = None
 
     def ouvrir(fait: Fait, type_: str, origine: str, declenchement: str) -> _Occurrence:
         cle = (type_, fait.get("nom"))
@@ -249,6 +257,8 @@ def _occurrences(session: SessionLue) -> Tuple[List[_Occurrence], int]:
         elif origine != "inconnue" and cible.origine != origine:
             cible.origine = "inconnue"
         occ = _Occurrence(cible, fait, session.faits[-1])
+        if fait.genre in ("skill", "agent_debut"):
+            occ.demande = demande
         occurrences.append(occ)
         return occ
 
@@ -269,6 +279,7 @@ def _occurrences(session: SessionLue) -> Tuple[List[_Occurrence], int]:
             libres.clear()
             ambigus.clear()
             termines.clear()
+            demande = None
             continue
         if fait.genre in ("agent_selection", "agent_deselection"):
             fermer_skill("", fait)
@@ -320,6 +331,7 @@ def _occurrences(session: SessionLue) -> Tuple[List[_Occurrence], int]:
                 libres.discard(cle_agent)
             continue
         if _humain(fait):
+            demande = fait
             # Une réaction collective ne prouve rien sur un sous-agent en particulier.
             if len(termines) == 1:
                 termines[0].reaction = fait
@@ -352,6 +364,17 @@ def _occurrences(session: SessionLue) -> Tuple[List[_Occurrence], int]:
                 termines.clear()
             skills[contexte] = ouvrir(fait, "skill", fait.get("origine", "inconnue"), fait.get("declenchement", "inconnu"))
         else:
+            if fait.genre == "message_assistant":
+                # Filtrer les tours d'outils et retenir la dernière réponse sans relire les faits.
+                texte = fait.get("a_texte")
+                if texte is None:
+                    texte = "texte" not in fait.champs or bool((fait.get("texte") or "").strip())
+                if not texte:
+                    continue
+                if contexte in agents:
+                    agents[contexte].reponse = fait
+                if contexte in skills:
+                    skills[contexte].reponse = fait
             if contexte in agents:
                 agents[contexte].faits.append(fait)
             if contexte in skills:
@@ -359,7 +382,8 @@ def _occurrences(session: SessionLue) -> Tuple[List[_Occurrence], int]:
     return occurrences, non_attribues
 
 
-def _mesurer(occ: _Occurrence, debut: Optional[datetime], outils: Dict[str, str], extraits: bool) -> None:
+def _mesurer(occ: _Occurrence, debut: Optional[datetime], outils: Dict[str, str], extraits: bool,
+             termes: Optional[Set[Tuple[str, str]]] = None) -> None:
     cible = occ.cible
     compteurs, signaux = cible.compteurs, cible.signaux
 
@@ -368,90 +392,103 @@ def _mesurer(occ: _Occurrence, debut: Optional[datetime], outils: Dict[str, str]
 
     dernier_t = _secondes(debut, occ.debut.horodatage)
 
-    def noter(fait: Fait, genre: str, texte: bool = False, **details: Any) -> None:
+    def noter(fait: Fait, genre: str, texte: bool = False, outil: Optional[str] = None) -> None:
         nonlocal dernier_t
         t = _secondes(debut, fait.horodatage) if fait.horodatage is not None else dernier_t
         dernier_t = t
-        entree = {"t": t, "e": genre, **details}
+        entree = {"t": t, "e": genre}
+        if outil:
+            entree["outil"] = outil
         if texte and fait.get("texte"):
             if genre in ("erreur", "outil_echec", "agent_echec"):
                 for indice, motif in _INDICES_ERREUR:
                     if motif.search(fait.get("texte")):
                         entree["indice"] = indice
                         signal(indice)
+                        if termes is not None:
+                            noter_terme(termes, indice, fait.get("texte"))
                         break
             if extraits:
                 entree["extrait"] = nettoyer(fait.get("texte"))
         cible.chronologie.append(entree)
 
-    def est_reponse_texte(fait: Fait) -> bool:
-        if fait.genre != "message_assistant":
-            return False
-        if "a_texte" in fait.champs:
-            return bool(fait.get("a_texte"))
-        if "texte" in fait.champs and not (fait.get("texte") or "").strip():
-            return False
-        return True
-
     compteurs["invocations"] += 1
+    if extraits and occ.demande and occ.demande.get("texte"):
+        noter(occ.demande, "demande_initiale", True)
     noter(occ.debut, f"{cible.type}_debut")
     appels = tokens = serie = 0
     dernier_echec = None
     fin_dernier_echec = 0
-    reponse = next((f for f in reversed(occ.faits) if est_reponse_texte(f)), None)
-    # Établir le lien avant de regrouper les invocations ou de tronquer la chronologie.
     reponse_recue = False
+    # Le total déclaré par un sous-agent ne renseigne pas le succès de ses outils.
+    # Relier succès et issue avant de regrouper les invocations de même nom.
+    fin = occ.bilan_agent
+    issue = fin if occ.debut.genre == "agent_debut" else occ.reponse
+    if fin and (not fin.get("succes") or fin.get("annule")):
+        issue = None
+    outil_avec_issue = False
+    reprise = 0
     for fait in occ.faits:
+        if fait is issue:
+            issue = None
         if fait.genre == "outil":
             appels += 1
             nom = fait.get("nom")
-            outil = outils.setdefault(nom, f"o{len(outils) + 1}") if nom else None
-            details = {"outil": outil} if outil else {}
+            outil = outils.get(nom)
+            if nom and not outil:
+                outil = outils[nom] = f"o{len(outils) + 1}"
+            succes = fait.get("succes")
             if dernier_echec and fait.get("rang_debut", fin_dernier_echec) < fin_dernier_echec:
                 # Lancé avant de connaître le résultat précédent : ce n'est pas une reprise.
                 serie, dernier_echec = 0, None
-            if fait.get("succes") is False:
+            if succes is False:
+                reprise = 0
                 compteurs["echecs_outils"] += 1
                 serie = serie + 1 if outil and outil == dernier_echec else 1
                 dernier_echec = outil
                 fin_dernier_echec = fait.get("rang_fin", 0)
                 signaux["serie_echecs_max"] = max(serie, signaux.get("serie_echecs_max", 0))
-                noter(fait, "outil_echec", True, **details)
+                noter(fait, "outil_echec", True, outil=outil)
             else:
-                if fait.get("succes") is True:
+                if succes is True:
+                    avant_issue = bool(issue and (not issue.get("rang") or fait.get("rang_fin", 0) <= issue.get("rang")))
+                    outil_avec_issue |= avant_issue
                     if outil and outil == dernier_echec:
                         signal("reprises_reussies")
-                    noter(fait, "outil_ok", **details)
+                        reprise = serie if avant_issue else 0
+                    noter(fait, "outil_ok", outil=outil)
                 else:
                     signal("outils_indetermines")
-                    noter(fait, "outil_indetermine", **details)
+                    noter(fait, "outil_indetermine", outil=outil)
                 serie, dernier_echec = 0, None
         elif fait.genre == "permission" and not fait.get("accordee"):
+            reprise = 0
             compteurs["refus_permission"] += 1
             noter(fait, "permission_refusee")
         elif fait.genre == "interruption":
+            reprise = 0
             compteurs["interruptions"] += 1
             if fait.get("utilisateur"):
                 signal("interruptions_utilisateur")
             noter(fait, "interruption")
         elif fait.genre == "erreur":
+            reprise = 0
             compteurs["erreurs"] += 1
             noter(fait, "erreur", True)
         elif fait.genre == "usage":
             tokens += fait.get("tokens") or 0
         elif fait.genre == "message_assistant":
-            if est_reponse_texte(fait):
-                reponse_recue = True
-                if fait is reponse:
-                    signal("reponses_finales")
-                    noter(fait, "reponse_finale", True)
+            reponse_recue = True
+            if fait is occ.reponse:
+                signal("reponses_finales")
+                noter(fait, "reponse_finale", True)
         elif _humain(fait):
+            serie, dernier_echec = 0, None
             compteurs["messages_utilisateur"] += 1
             noter(fait, "reaction_utilisateur" if reponse_recue else "message_utilisateur", True)
             reponse_recue = False
 
     duree = _secondes(occ.debut.horodatage, occ.fin.horodatage)
-    fin = occ.bilan_agent
     if fin:
         appels = max(appels, fin.get("appels_outils") or 0)
         if fin.get("duree_ms") is not None:
@@ -471,6 +508,12 @@ def _mesurer(occ: _Occurrence, debut: Optional[datetime], outils: Dict[str, str]
             noter(fin, "agent_echec", True)
     elif occ.debut.genre == "agent_debut":
         signal("agents_sans_fin")
+    if outil_avec_issue:
+        signal("issues_avec_outil_reussi")
+    if reprise:
+        signal("reprises_avec_issue")
+        if reprise >= 2:
+            signal("boucles_resolues")
     if occ.reaction:
         compteurs["messages_utilisateur"] += 1
         termine = fin and fin.get("succes") and not fin.get("annule")
@@ -496,7 +539,7 @@ def _borner(chronologie: List[Dict[str, Any]], maximum: int) -> List[Dict[str, A
         else:
             derniers[genre] = i
     priorites = ("agent_echec", "permission_refusee", "outil_echec", "erreur", "agent_annule", "interruption",
-                 "reaction_utilisateur", "message_utilisateur", "agent_fin", "reponse_finale", "outil_ok")
+                 "reaction_utilisateur", "message_utilisateur", "agent_fin", "reponse_finale", "demande_initiale", "outil_ok")
     indices = list(dict.fromkeys([derniers[e] for e in priorites if e in derniers] + [0]))
     gardes = set(indices[:maximum - 1])
     for i in reversed(range(len(evenements))):
@@ -506,14 +549,24 @@ def _borner(chronologie: List[Dict[str, Any]], maximum: int) -> List[Dict[str, A
     return [evenements[i] for i in sorted(gardes)] + [{"e": "omis", "n": total - len(gardes)}]
 
 
-def extraire(session: SessionLue, extraits: bool = False) -> Extraction:
+def extraire(session: SessionLue, extraits: bool = False, catalogue: Optional[Catalogue] = None) -> Extraction:
     occurrences, non_attribues = _occurrences(session)
     groupes: Dict[str, Cible] = {}
     outils: Dict[str, str] = {}
+    debuts: Dict[str, List[Fait]] = {}
+    termes: Dict[str, Set[Tuple[str, str]]] = {}
     for occ in occurrences:
-        groupes[occ.cible.ref] = occ.cible
-        _mesurer(occ, session.debut, outils, extraits)
+        ref = occ.cible.ref
+        if ref not in groupes:
+            groupes[ref] = occ.cible
+            if catalogue is not None:
+                debuts[ref], termes[ref] = [], set()
+        if catalogue is not None:
+            debuts[ref].append(occ.debut)
+        _mesurer(occ, session.debut, outils, extraits, termes.get(ref))
     for cible in groupes.values():
+        if catalogue is not None:
+            cible.definition = catalogue.resumer(cible, debuts[cible.ref], termes[cible.ref], nettoyer)
         cible.chronologie.sort(key=lambda entree: entree["t"])
         cible.chronologie = _borner(cible.chronologie, CHRONOLOGIE_MAX)
 
@@ -542,11 +595,13 @@ def digests_bornes(extraction: Extraction, extraits: bool, max_tokens: int,
     lots: List[Tuple[Dict[str, Any], int]] = []
 
     def ajouter(cibles: List[Cible]) -> None:
-        variantes = [(extraits, n) for n in (CHRONOLOGIE_MAX, 20, 10, 4)]
+        variantes = [(extraits, n, True) for n in (CHRONOLOGIE_MAX, 20, 10, 4)]
+        if any("passages" in c.definition for c in cibles):
+            variantes.append((extraits, 4, False))
         if extraits:
-            variantes.append((False, 4))
-        for inclure, maximum in variantes:
-            digest = {"session": extraction.resume_session, "cibles": [c.digest(inclure, maximum) for c in cibles]}
+            variantes.append((False, 4, False))
+        for inclure, maximum, passages in variantes:
+            digest = {"session": extraction.resume_session, "cibles": [c.digest(inclure, maximum, passages) for c in cibles]}
             texte = json_compact(digest)
             taille = estimer_tokens(texte)
             if taille <= max_tokens and len(texte.encode("utf-8")) <= max_octets:

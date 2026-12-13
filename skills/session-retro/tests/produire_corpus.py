@@ -12,7 +12,7 @@ import config  # noqa: E402
 import copilot_format  # noqa: E402
 import extract  # noqa: E402
 import llm  # noqa: E402
-from evaluer_classification import cles  # noqa: E402
+from evaluer_classification import constats_fermes  # noqa: E402
 from pseudo import generer_cle  # noqa: E402
 from session_retro import Execution  # noqa: E402
 from validate import charger_json_strict  # noqa: E402
@@ -28,16 +28,15 @@ def produire(lignes, racine, execution):
         try:
             cas = charger_json_strict(ligne)
             disque = sessions.pop(cas["session"])  # une seule annotation par session
-            attendus = cles(cas["attendus"], execution.schema)
+            attendus = constats_fermes(cas["attendus"], execution.schema)
         except (ValueError, KeyError, TypeError, RecursionError):
             raise ValueError(f"annotation invalide à la ligne {numero}") from None
-        extraction = extract.extraire(copilot_format.lire_session(disque, racine))
+        extraction = extract.extraire(copilot_format.lire_session(disque, racine), catalogue=execution.catalogue)
         refs = {c.ref for c in extraction.cibles}
         if not refs or any(ref not in refs for ref, _, _ in attendus):
             raise ValueError(f"cible absente à la ligne {numero}")
         # Ne recopier ni l'identifiant, ni les champs libres des annotations.
-        resultat = {"attendus": [{"cible": c, "type": t, "categorie": k} for c, t, k in sorted(attendus)],
-                    "statut": "reportee"}
+        resultat = {"attendus": list(attendus.values()), "statut": "reportee"}
         if not panne:
             try:
                 constats, erreurs = execution.classer(extraction, consignes)
@@ -51,7 +50,8 @@ def produire(lignes, racine, execution):
                     resultat["statut"] = "rejetee"
                 else:
                     resultat["statut"] = "analysee"
-                    resultat["obtenus"] = [{"cible": ref, "type": f["type"], "categorie": f["categorie"]}
+                    resultat["obtenus"] = [{"cible": ref, "type": f["type"], "categorie": f["categorie"],
+                                            "suggestions": f["suggestions"]}
                                            for ref, f in constats]
         yield resultat
 
@@ -60,6 +60,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("annotations", type=Path)
     parser.add_argument("--racine", type=Path, default=TESTS / "fixtures/copilot-home")
+    parser.add_argument("--github", type=Path, default=TESTS / "fixtures/github",
+                        help="dossier de définitions du corpus, isolé du profil utilisateur")
     parser.add_argument("--copilot", default=str(TESTS / "fake_copilot.py"),
                         help="binaire à appeler, un vrai Copilot transmet les résumés au service de modèles")
     parser.add_argument("--copilot-home", type=Path, default=None,
@@ -74,6 +76,7 @@ def main():
             "SESSION_RETRO_HMAC_KEY_FILE": str(cle), "SESSION_RETRO_STATE_DIR": dossier,
             "SESSION_RETRO_COPILOT_BIN": args.copilot,
             "SESSION_RETRO_COPILOT_HOME": str(args.copilot_home or dossier),
+            "SESSION_RETRO_GITHUB_HOME": str(args.github.resolve()),
             "SESSION_RETRO_MODEL": args.modele, "SESSION_RETRO_FUSION_TIER": args.niveau_fusion,
             "SESSION_RETRO_DEV_ID_SOURCE": "user", "SESSION_RETRO_EXCERPTS": "0",
             "SESSION_RETRO_NOMS_AUTORISES_FILE": str(Path(dossier) / "noms"),

@@ -1,6 +1,5 @@
 # Gabarit : installé dans ~/.config/systemd/user/ par install.sh.
-# Persistent=true rattrape l'exécution manquée au prochain démarrage (utile sous WSL,
-# dont la machine virtuelle s'arrête quand aucun terminal n'est ouvert).
+# Persistent=true rattrape l'exécution manquée au prochain démarrage.
 [Unit]
 Description=Exécution quotidienne de session-retro
 

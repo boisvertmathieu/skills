@@ -86,13 +86,13 @@ Prérequis : `python3` ; pour le PDF, WeasyPrint (`pip install weasyprint`), Chr
 
 Contrairement aux autres skills, `session-retro` est propre à **GitHub Copilot CLI** : il lit le format de session de cet agent et appelle `copilot -p` pour la classification. Cette exception à la règle d'agnosticisme est isolée dans un seul module, `scripts/copilot_format.py`.
 
-Installation sur un poste (timer systemd utilisateur, ou Planificateur de tâches Windows sous WSL) :
+Installation sous Linux avec un timer systemd utilisateur facultatif
 
 ```bash
 bash skills/session-retro/scripts/install.sh
 ```
 
-Puis, par exemple : « Montre-moi l'état de session-retro », « Sors les constats de mes sessions Copilot de la dernière journée » (`--rapport --heures 24`) ou « Simule la rétro de mes sessions Copilot sans export OTLP » (`--dry-run`). Par défaut, le skill utilise la session Copilot CLI dans WSL avec **Copilot Fusion High**, sans extrait. Pour examiner le résumé sans réseau, utilisez `--lister` ou `--digest <id>`. Les données transmises, la configuration OTLP et le texte de transparence sont décrits dans [`skills/session-retro/README.md`](skills/session-retro/README.md).
+Puis, par exemple : « Montre-moi l'état de session-retro », « Sors les constats de mes sessions Copilot de la dernière journée » (`--rapport --heures 24`) ou « Simule la rétro de mes sessions Copilot sans export OTLP » (`--dry-run`). Le skill compare les événements aux définitions installées sous `~/.github/`. Par défaut, **Copilot Fusion High** reçoit uniquement des indices structurés, sans extrait. Pour examiner le résumé sans réseau, utilisez `--lister` ou `--digest <id>`. Les données transmises, la configuration OTLP et le texte de transparence sont décrits dans [`skills/session-retro/README.md`](skills/session-retro/README.md).
 
 Prérequis : Copilot CLI, `python3` 3.8 ou plus (bibliothèque standard uniquement), `bash` et `flock`.
 

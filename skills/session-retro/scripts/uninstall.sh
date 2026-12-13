@@ -3,7 +3,7 @@
 #
 #   bash scripts/uninstall.sh [--purger]
 #
-# Retire la planification (timer systemd, tâche Windows) et la copie installée du skill.
+# Retire le timer systemd et la copie installée du skill.
 # Par défaut, la configuration et la clé HMAC sont conservées, pour qu'une réinstallation
 # garde les mêmes pseudonymes. --purger supprime aussi la configuration, la clé, l'état
 # local et la file d'export (les findings non envoyés sont alors perdus).
@@ -41,13 +41,6 @@ if [ -n "${SESSION_RETRO_STATE_DIR:-}" ]; then
 elif [ -f "$CONFIG_DIR/config.env" ]; then
   ETAT_CONFIG="$(sed -n -E "1s/^"$'\xef\xbb\xbf'"//; s/^[[:space:]]*(export[[:space:]]+)?SESSION_RETRO_STATE_DIR[[:space:]]*=[[:space:]]*//p" "$CONFIG_DIR/config.env" | tail -n 1 | sed -E 's/\r$//; s/[[:space:]]+$//; s/^"([^"]*)"$/\1/; s/^'\''([^'\'']*)'\''$/\1/')"
   [ -z "$ETAT_CONFIG" ] || ETAT_DIR="$(etendre_tilde "$ETAT_CONFIG")"
-fi
-
-# --- Ne pas effacer l'installation si la tâche Windows peut encore la lancer.
-SOURCE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-source "$SOURCE/scripts/planification.sh"
-if [ -f "$CONFIG_DIR/planificateur" ]; then
-  retirer_windows
 fi
 
 # --- Timer systemd

@@ -569,27 +569,27 @@ class TestCopilotEnEchec(TestAvecEnvironnement):
         self.assertEqual(bilan["sessions_reportees"], 1)
         self.assertEqual((bilan["appels_modele"], bilan["tokens"]), (0, 0))
 
-    def test_extra_path_et_resolution_binaire_wsl(self):
+    def test_extra_path_et_resolution_binaire_linux(self):
         import llm
 
-        dossier = self.temp / "bin-wsl"
+        dossier = self.temp / "bin-linux"
         dossier.mkdir()
-        binaire = dossier / "faux-copilot-wsl"
+        binaire = dossier / "faux-copilot-linux"
         binaire.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
         binaire.chmod(0o700)
         env = llm._environnement(str(dossier))
         self.assertTrue(env["PATH"].startswith(str(dossier)))
-        resolu, env2 = llm._resoudre_binaire("faux-copilot-wsl", env)
-        self.assertEqual(resolu, "faux-copilot-wsl")
+        resolu, env2 = llm._resoudre_binaire("faux-copilot-linux", env)
+        self.assertEqual(resolu, "faux-copilot-linux")
         with mock.patch.object(llm, "_dossiers_utilisateur_copilot", return_value=[dossier]):
-            resolu3, env3 = llm._resoudre_binaire("faux-copilot-wsl", {"PATH": "/usr/bin:/bin"})
+            resolu3, env3 = llm._resoudre_binaire("faux-copilot-linux", {"PATH": "/usr/bin:/bin"})
         self.assertEqual(resolu3, str(binaire))
         self.assertIn(str(dossier), env3["PATH"])
         # Expansion ~ sur SESSION_RETRO_COPILOT_BIN et découverte de node voisin.
         (dossier / "node").write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
         (dossier / "node").chmod(0o700)
         with mock.patch.dict(os.environ, {"HOME": str(self.temp)}):
-            resolu4, env4 = llm._resoudre_binaire("~/bin-wsl/faux-copilot-wsl", {"PATH": "/nonexistent"})
+            resolu4, env4 = llm._resoudre_binaire("~/bin-linux/faux-copilot-linux", {"PATH": "/nonexistent"})
         self.assertEqual(resolu4, str(binaire))
         self.assertIn(str(dossier), env4["PATH"])
 
@@ -640,7 +640,7 @@ class TestCopilotEnEchec(TestAvecEnvironnement):
         self.assertEqual(resultat["code"], 0, resultat["stderr"])
         self.assertIn("Modèle : fusion high", statut["stdout"])
 
-        # Tri numérique NVM (v22 avant v9) et présence des dossiers WSL usuels
+        # Tri numérique NVM (v22 avant v9) et présence des dossiers Linux usuels
         faux_home = self.temp / "home-nvm"
         for ver in ("v9.0.0", "v18.20.0", "v22.2.0", "v22.10.0"):
             (faux_home / ".nvm" / "versions" / "node" / ver / "bin").mkdir(parents=True)
@@ -729,7 +729,7 @@ class TestCopilotEnEchec(TestAvecEnvironnement):
         self.assertEqual(statut_perm["code"], 0)
         self.assertIn("chmod 600", statut_perm["stderr"])
 
-        # Tri déterministe des actions prioritaires par fréquence puis gravité puis code, et session assainie.
+        # Tri déterministe des actions à fréquence égale par gravité, et session assainie.
         cfg = session_retro.configuration.charger()
         ex = session_retro.Execution(cfg, dry_run=True, max_sessions=5, max_tokens=10000, rapport=True)
         ex.bilan["findings"] = 2

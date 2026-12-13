@@ -8,56 +8,27 @@ from aide import DOSSIER_SKILL
 
 
 class TestPlanification(unittest.TestCase):
-    def test_aucun_ne_confirme_pas_un_retrait_windows_impossible(self):
+    def test_planificateur_inconnu_refuse_avant_installation(self):
         with tempfile.TemporaryDirectory() as temp:
-            home = Path(temp)
-            marqueur = home / ".config/session-retro/planificateur"
-            marqueur.parent.mkdir(parents=True)
-            marqueur.write_text("tâche Windows session-retro via wsl.exe", encoding="utf-8")
-            for nom in ("systemctl", "powershell.exe", "wslpath"):
-                programme = home / nom
-                programme.write_text("#!/bin/sh\nexit " + ("1" if nom == "powershell.exe" else "0") + "\n")
-                programme.chmod(0o700)
-            env = {"HOME": temp, "PATH": f"{home}:/usr/bin:/bin", "WSL_DISTRO_NAME": "test", "LANG": "C.UTF-8"}
-            for mode in ("aucun", "systemd", "aucun"):
-                resultat = subprocess.run(
-                    ["bash", str(DOSSIER_SKILL / "scripts/install.sh"), "--planificateur", mode],
-                    env=env, capture_output=True, text=True,
-                )
-                self.assertNotEqual(resultat.returncode, 0)
-                self.assertIn("Windows", resultat.stderr)
-                self.assertIn("Windows", marqueur.read_text(encoding="utf-8"))
-                self.assertNotIn("aucun planificateur", resultat.stdout)
-                self.assertFalse((home / ".config/systemd/user/session-retro.timer").exists())
-                if mode == "systemd":
-                    (home / "powershell.exe").unlink()
             resultat = subprocess.run(
-                ["bash", str(DOSSIER_SKILL / "scripts/uninstall.sh")],
-                env=env, capture_output=True, text=True,
+                ["bash", str(DOSSIER_SKILL / "scripts/install.sh"), "--planificateur", "windows"],
+                env={"HOME": temp, "PATH": "/usr/bin:/bin"}, capture_output=True, text=True,
             )
             self.assertNotEqual(resultat.returncode, 0)
-            self.assertIn("Windows", marqueur.read_text(encoding="utf-8"))
-            self.assertTrue((home / ".copilot/skills/session-retro/scripts/run.sh").exists())
-            (home / "systemctl").write_text("#!/bin/sh\necho ActiveState=active\n")
-            statut = subprocess.run(
-                ["python3", str(DOSSIER_SKILL / "scripts/session_retro.py"), "--status"],
-                env=env, capture_output=True, text=True, check=True,
-            )
-            self.assertIn("systemd actif", statut.stdout)
-            self.assertIn("Retrait non confirmé de la tâche Windows", statut.stdout)
+            self.assertFalse(list(Path(temp).iterdir()))
 
     def test_aucun_retire_la_planification_et_preserve_la_configuration(self):
         with tempfile.TemporaryDirectory(prefix="retro test ") as temp:
             home = Path(temp)
             binaires = home / "bin"
             binaires.mkdir()
-            for nom in ("systemctl", "powershell.exe", "wslpath"):
+            for nom in ("systemctl",):
                 programme = binaires / nom
                 programme.write_text(
                     '#!/bin/sh\necho "${0##*/} $*" >> "$HOME/appels"\n', encoding="utf-8",
                 )
                 programme.chmod(0o700)
-            environnement = {"HOME": temp, "PATH": f"{binaires}:/usr/bin:/bin", "WSL_DISTRO_NAME": "test",
+            environnement = {"HOME": temp, "PATH": f"{binaires}:/usr/bin:/bin",
                              "LANG": "C.UTF-8"}
             config = home / ".config/session-retro/config.env"
             config.parent.mkdir(parents=True)
@@ -80,11 +51,6 @@ class TestPlanification(unittest.TestCase):
             installer("aucun")
             self.assertIn("systemctl --user disable --now session-retro.timer", appels.read_text(encoding="utf-8"))
             self.assertFalse(list(unites.glob("session-retro.*")))
-            installer("windows")
-            self.assertIn("-Utilisateur ", appels.read_text(encoding="utf-8"))
-            appels.unlink()
-            installer("aucun")
-            self.assertIn("-Supprimer", appels.read_text(encoding="utf-8"))
             installer("aucun")
             self.assertIn("SESSION_RETRO_EXCERPTS=1", config.read_text(encoding="utf-8"))
             self.assertEqual((home / ".config/session-retro/noms-autorises.txt").stat().st_mode & 0o777, 0o600)
@@ -294,12 +260,6 @@ class TestPlanification(unittest.TestCase):
                 self.assertTrue((home / "temoin.txt").exists(), dangereux)
                 self.assertIn("chemin non purgé par sécurité", res.stderr, dangereux)
 
-    def test_script_windows_ascii_pur_et_crlf(self):
-        brut = (DOSSIER_SKILL / "windows/register-task.ps1").read_bytes()
-        self.assertTrue(all(octet < 128 for octet in brut), "register-task.ps1 doit rester en ASCII pur")
-        self.assertGreater(brut.count(b"\r\n"), 0)
-        self.assertEqual(brut.count(b"\n"), brut.count(b"\r\n"), "register-task.ps1 doit utiliser CRLF")
-
     def test_install_sur_place_preserve_permissions_modules_lib(self):
         import shutil
         import stat
@@ -311,13 +271,13 @@ class TestPlanification(unittest.TestCase):
             copie = base / "session-retro"
             shutil.copytree(DOSSIER_SKILL, copie)
             (copie / "scripts/config.py").chmod(0o644)
-            (copie / "scripts/planification.sh").chmod(0o644)
+            (copie / "scripts/definitions.py").chmod(0o644)
             env = {"HOME": str(home), "PATH": "/usr/bin:/bin", "LANG": "C.UTF-8"}
             subprocess.run(
                 ["bash", str(copie / "scripts/install.sh"), "--sur-place", "--planificateur", "aucun"],
                 env=env, capture_output=True, text=True, check=True,
             )
             self.assertFalse((copie / "scripts/config.py").stat().st_mode & stat.S_IXUSR)
-            self.assertFalse((copie / "scripts/planification.sh").stat().st_mode & stat.S_IXUSR)
+            self.assertFalse((copie / "scripts/definitions.py").stat().st_mode & stat.S_IXUSR)
             for nom in ("install.sh", "uninstall.sh", "run.sh", "session_retro.py", "validate.py"):
                 self.assertTrue((copie / "scripts" / nom).stat().st_mode & stat.S_IXUSR, nom)

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Lance une exécution de session-retro sous verrou flock : une seule à la fois.
-# Utilisé par le timer systemd et par la tâche planifiée Windows (wsl.exe).
+# Utilisé par le timer systemd.
 set -euo pipefail
 
 DOSSIER="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
