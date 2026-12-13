@@ -1,9 +1,9 @@
 """Classification par le service de modèles de Copilot via `copilot -p`.
 
-Le prompt est composé des consignes de classification de SKILL.md (section
-balisée) et du résumé déterministe d'une session. Le modèle ne reçoit aucun
-outil : il doit répondre par un seul objet JSON conforme à
-$defs/sortie_modele. Toute autre réponse est rejetée.
+Le prompt combine les consignes de references/classification.md et le résumé
+déterministe d'une session. Le modèle ne reçoit aucun outil et doit répondre
+par un seul objet JSON conforme à $defs/sortie_modele. Toute autre réponse
+est rejetée.
 """
 from __future__ import annotations
 
@@ -21,8 +21,7 @@ from extract import json_compact
 from validate import charger_json_strict, valider
 
 DOSSIER_SKILL = Path(__file__).resolve().parent.parent
-BALISE_DEBUT = "<!-- debut-consignes-classification -->"
-BALISE_FIN = "<!-- fin-consignes-classification -->"
+CHEMIN_CONSIGNES = DOSSIER_SKILL / "references" / "classification.md"
 TAILLE_ARGUMENT_MAX = 120_000  # sous la limite Linux de 128 Kio par argument
 TYPES_AVEC_EXTRAIT = ("resultat_incorrect", "consigne_ignoree", "declenchement_inapproprie")
 
@@ -34,14 +33,11 @@ class ErreurAnalyse(Exception):
         self.tokens = tokens
 
 
-def consignes_classification(chemin: Path = DOSSIER_SKILL / "SKILL.md") -> str:
-    texte = chemin.read_text(encoding="utf-8-sig")
-    try:
-        debut = texte.index(BALISE_DEBUT) + len(BALISE_DEBUT)
-        fin = texte.index(BALISE_FIN)
-    except ValueError as exc:
-        raise ErreurAnalyse("balises de consignes introuvables dans SKILL.md") from exc
-    return texte[debut:fin].strip()
+def consignes_classification(chemin: Path = CHEMIN_CONSIGNES) -> str:
+    texte = chemin.read_text(encoding="utf-8-sig").strip()
+    if not texte:
+        raise ErreurAnalyse("consignes de classification vides")
+    return texte
 
 
 def construire_prompt(consignes: str, digest: Dict[str, Any]) -> str:
@@ -60,8 +56,8 @@ def octets_disponibles(consignes: str) -> int:
     return TAILLE_ARGUMENT_MAX - len(construire_prompt(consignes, {}).encode("utf-8")) + len("{}")
 
 
-def catalogue_suggestions(chemin: Path = DOSSIER_SKILL / "SKILL.md") -> Dict[str, str]:
-    """Table code -> description lue depuis les consignes de SKILL.md."""
+def catalogue_suggestions(chemin: Path = CHEMIN_CONSIGNES) -> Dict[str, str]:
+    """Associe chaque code à sa description dans les consignes de classification."""
     try:
         consignes = consignes_classification(chemin)
     except (OSError, ErreurAnalyse):

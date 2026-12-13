@@ -26,7 +26,7 @@ Un **finding** par constat, envoyé comme une LogRecord OTLP. Il ne contient que
 | `confiance` | de 0,3 à 1 pour les nouveaux constats, arrondie à deux décimales |
 | `compteurs` | entiers : invocations, appels d'outils, échecs d'outils, refus de permission, messages de l'utilisateur, interruptions, erreurs, durée en secondes, tokens |
 
-Les attributs OTLP sont préfixés par `session_retro.`. La ressource ne porte que `service.name` et `service.version` : pas de nom d'hôte ni d'utilisateur. Le contrat complet est dans [`schema/finding.schema.json`](schema/finding.schema.json), et le catalogue des codes dans [`SKILL.md`](SKILL.md).
+Les attributs OTLP sont préfixés par `session_retro.`. La ressource ne porte que `service.name` et `service.version` : pas de nom d'hôte ni d'utilisateur. Le contrat complet est dans [`schema/finding.schema.json`](schema/finding.schema.json), et le catalogue des codes dans les [consignes de classification](references/classification.md#catalogue-des-codes-de-suggestion).
 
 ## Ce que les logs OTLP excluent
 

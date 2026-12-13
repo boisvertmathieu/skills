@@ -227,6 +227,7 @@ class TestSkillEtCatalogue(unittest.TestCase):
         consignes = llm.consignes_classification()
         codes_skill = set(re.findall(r"^\| `([A-Z_]+)` \|", consignes, re.M))
         self.assertEqual(codes_skill, set(SCHEMA["$defs"]["code_suggestion"]["enum"]))
+        self.assertEqual(set(llm.catalogue_suggestions()), codes_skill)
         types_skill = set(re.findall(r"^\| `([a-z_]+)` \|", consignes, re.M))
         self.assertEqual(types_skill, set(SCHEMA["$defs"]["type_observation"]["enum"]))
         self.assertEqual(set(SCHEMA["$defs"]["code_positif"]["enum"]) | set(SCHEMA["$defs"]["code_correctif"]["enum"]),
