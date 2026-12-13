@@ -10,7 +10,7 @@ Le rapport local sert à décider quelle définition améliorer et comment véri
 ## Règles de confidentialité (non négociables)
 
 - **OTLP : aucun texte libre de session.** Les logs ne contiennent que des valeurs fermées (dont les noms explicitement autorisés), des nombres, des dates arrondies à l'heure et des pseudonymes HMAC. Ils sont pseudonymisés, pas anonymes.
-- **Copilot reçoit le résumé** avec `--rapport` et `--dry-run` aussi. Par défaut, il inclut jusqu'à quatre passages par définition installée. Respecte `SESSION_RETRO_DEFINITION_EXCERPTS=0` pour exclure ces passages. Les messages et erreurs de session restent exclus par défaut. N'active `SESSION_RETRO_EXCERPTS=copilot` qu'avec l'accord explicite de l'utilisateur.
+- **Copilot reçoit par défaut** un résumé avec des extraits de messages, d'erreurs et de définitions installées, y compris avec `--rapport` et `--dry-run`. Les extraits sont limités à 240 caractères chacun. Les réglages `SESSION_RETRO_EXCERPTS=0` et `SESSION_RETRO_DEFINITION_EXCERPTS=0` désactivent respectivement les extraits de session et de définition.
 - Ne recopie jamais un extrait de session, un chemin, du code, un nom de dépôt, un secret ou un nom de personne dans une sortie JSON, un commentaire ou un fichier destiné à l'export.
 - Le validateur `scripts/validate.py` (schéma `schema/finding.schema.json`) rejette tout le reste. Ne contourne pas un rejet : corrige la sortie.
 

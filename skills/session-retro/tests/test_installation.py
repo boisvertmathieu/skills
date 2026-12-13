@@ -41,7 +41,7 @@ class TestPlanification(unittest.TestCase):
                     ["bash", str(DOSSIER_SKILL / "scripts/install.sh"), "--planificateur", mode],
                     env=environnement, capture_output=True, text=True, check=True,
                 )
-                self.assertIn("Extraits de session transmis à Copilot : non", resultat.stdout)
+                self.assertIn("Extraits de session transmis à Copilot : oui", resultat.stdout)
                 self.assertIn("Passages de définitions transmis à Copilot : oui", resultat.stdout)
 
             installer("systemd")
@@ -72,7 +72,8 @@ class TestPlanification(unittest.TestCase):
             )
             cfg = home / ".config/session-retro/config.env"
             self.assertIn("SESSION_RETRO_FUSION_TIER=high", cfg.read_text(encoding="utf-8"))
-            self.assertIn("SESSION_RETRO_DEFINITION_EXCERPTS=copilot", cfg.read_text(encoding="utf-8"))
+            self.assertIn("SESSION_RETRO_DEFINITION_EXCERPTS=1", cfg.read_text(encoding="utf-8"))
+            self.assertIn("SESSION_RETRO_EXCERPTS=1", cfg.read_text(encoding="utf-8"))
             service = (home / ".config/systemd/user/session-retro.service").read_text(encoding="utf-8")
             self.assertIn(f'ExecStart=/bin/bash "{home}/.copilot/skills/session-retro/scripts/run.sh"', service)
             etat_perso = home / "mon etat"

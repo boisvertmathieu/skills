@@ -1,4 +1,4 @@
-"""Classe les sessions annotées sans extraits de session ni export OTLP. Faux Copilot par défaut."""
+"""Classe les sessions annotées sans export OTLP. Faux Copilot par défaut."""
 import argparse
 import json
 import os
@@ -32,7 +32,8 @@ def produire(lignes, racine, execution):
             attendus = constats_fermes(cas["attendus"], execution.schema)
         except (ValueError, KeyError, TypeError, RecursionError):
             raise ValueError(f"annotation invalide à la ligne {numero}") from None
-        extraction = extract.extraire(copilot_format.lire_session(disque, racine), catalogue=execution.catalogue)
+        lue = copilot_format.lire_session(disque, racine, execution.cfg.extraits)
+        extraction = extract.extraire(lue, execution.cfg.extraits, execution.catalogue)
         refs = {c.ref for c in extraction.cibles}
         if not refs or any(ref not in refs for ref, _, _ in attendus):
             raise ValueError(f"cible absente à la ligne {numero}")
@@ -81,7 +82,8 @@ def main():
             "SESSION_RETRO_DEFINITION_EXCERPTS": os.environ.get(
                 "SESSION_RETRO_DEFINITION_EXCERPTS", config.DEFAUTS["SESSION_RETRO_DEFINITION_EXCERPTS"]),
             "SESSION_RETRO_MODEL": args.modele, "SESSION_RETRO_FUSION_TIER": args.niveau_fusion,
-            "SESSION_RETRO_DEV_ID_SOURCE": "user", "SESSION_RETRO_EXCERPTS": "0",
+            "SESSION_RETRO_DEV_ID_SOURCE": "user",
+            "SESSION_RETRO_EXCERPTS": os.environ.get("SESSION_RETRO_EXCERPTS", config.DEFAUTS["SESSION_RETRO_EXCERPTS"]),
             "SESSION_RETRO_NOMS_AUTORISES_FILE": str(Path(dossier) / "noms"),
         })
         execution = Execution(cfg, dry_run=True, max_sessions=cfg.entier("SESSION_RETRO_MAX_SESSIONS"),

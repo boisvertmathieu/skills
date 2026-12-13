@@ -156,11 +156,11 @@ class TestAntiFuite(TestAvecEnvironnement):
         self.assertTrue(otlp.verifier_charge(altere, self._schema()))
         self.assertTrue(log["attributes"])
 
-    def test_texte_et_noms_absents_du_resume_par_defaut(self):
-        self.assertFalse(config.Config({}).extraits)
+    def test_texte_et_noms_absents_du_resume_si_extraits_desactives(self):
+        self.assertTrue(config.Config({}).extraits)
         self.assertFalse(config.Config({"SESSION_RETRO_EXCERPTS": "erreur"}).extraits)
         exemple = config.lire_fichier_env(FIXTURES.parents[2] / "config" / "config.example.env")
-        self.assertFalse(config.Config(exemple).extraits)
+        self.assertTrue(config.Config(exemple).extraits)
         with mock.patch.object(llm, "appeler_copilot", wraps=llm.appeler_copilot) as appel:
             self.lancer("--dry-run", "--session", SESSION_A)
         prompt = appel.call_args.args[0]
@@ -169,24 +169,19 @@ class TestAntiFuite(TestAvecEnvironnement):
             self.assertNotIn(texte, resume)
         self.assertIn("commande_introuvable", resume)
 
-    def test_ancien_defaut_ne_vaut_pas_consentement(self):
+    def test_extraits_reglages_compatibles_et_priorite_environnement(self):
         fichier = self.config / "config.env"
-        fichier.write_text("SESSION_RETRO_EXCERPTS=1\n", encoding="utf-8")
         with mock.patch.dict(os.environ):
             del os.environ["SESSION_RETRO_EXCERPTS"]
-            statut = self.lancer("--status")
-            self.assertIn("Extraits de session transmis à Copilot : non", statut["stdout"])
-            self.assertIn("extraits désactivés", statut["stderr"])
-            with mock.patch.object(llm, "appeler_copilot", wraps=llm.appeler_copilot) as appel:
-                self.lancer("--dry-run", "--session", SESSION_A)
-            self.assertNotIn("pytest-gen", appel.call_args.args[0])
-            fichier.write_text("SESSION_RETRO_EXCERPTS=copilot\n", encoding="utf-8")
-            self.assertTrue(config.charger().extraits)
-            for valeur in ("0", "1", "yes"):
+            for valeur in ("1", "copilot"):
+                fichier.write_text(f"SESSION_RETRO_EXCERPTS={valeur}\n", encoding="utf-8")
+                self.assertTrue(config.charger().extraits)
+            for valeur in ("0", "yes", ""):
                 os.environ["SESSION_RETRO_EXCERPTS"] = valeur
                 self.assertFalse(config.charger().extraits)
+                self.assertNotIn("pytest-gen", self.lancer("--digest", SESSION_A)["stdout"])
 
-    def test_extraits_autorises_vers_copilot_jamais_vers_otlp(self):
+    def test_extraits_vers_copilot_jamais_vers_otlp(self):
         with mock.patch.dict(os.environ, {"SESSION_RETRO_EXCERPTS": "copilot"}):
             self.assertIn("pytest-gen", self.lancer("--digest", SESSION_A)["stdout"])
             _, brut = self.charge_simulee()

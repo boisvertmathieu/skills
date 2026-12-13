@@ -89,7 +89,7 @@ class TestDefinitions(TestAvecEnvironnement):
             self.agent.unlink()
             self.assertEqual(self.cible(SESSION_C)["definition"]["mentions"], {"arret": 1})
 
-    def test_definitions_actives_par_defaut_sans_messages_et_desactivation_explicite(self):
+    def test_extraits_de_session_et_definitions_actifs_par_defaut(self):
         with mock.patch.dict(os.environ), mock.patch.object(
                 llm, "appeler_copilot", wraps=llm.appeler_copilot) as appel:
             del os.environ["SESSION_RETRO_DEFINITION_EXCERPTS"]
@@ -100,15 +100,18 @@ class TestDefinitions(TestAvecEnvironnement):
                 resume = appel.call_args.args[0].rsplit("```json\n", 1)[1].split("\n```", 1)[0]
                 cible = json.loads(resume)["cibles"][0]
                 self.assertIn(texte, " ".join(cible["definition"]["passages"]))
-                self.assertNotIn("test123", resume)
-                self.assertFalse(any("extrait" in e for e in cible["chronologie"]))
+                self.assertTrue(any(e.get("extrait") for e in cible["chronologie"]))
+                for interdit in ("test123", "hunter2", "Sup3rS3cret", "alice@example.com", "ghp_AAAA"):
+                    self.assertNotIn(interdit, resume)
                 self.assertNotIn(texte, resultat["stdout"])
             (self.config / "config.env").write_text("SESSION_RETRO_DEFINITION_EXCERPTS=0\n", encoding="utf-8")
-            self.assertNotIn("passages", self.cible()["definition"])
+            cible = self.cible()
+            self.assertNotIn("passages", cible["definition"])
+            self.assertTrue(any(e.get("extrait") for e in cible["chronologie"]))
             self.assertIn("Passages de définitions transmis à Copilot : non", self.lancer("--status")["stdout"])
 
     def test_zero_et_valeurs_inconnues_ne_transmettent_aucun_passage(self):
-        for valeur in ("0", "1", "true"):
+        for valeur in ("0", "", "true"):
             with mock.patch.dict(os.environ, {"SESSION_RETRO_DEFINITION_EXCERPTS": valeur,
                                               "SESSION_RETRO_EXCERPTS": "copilot"}):
                 cible = self.cible()

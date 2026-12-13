@@ -2,9 +2,9 @@
 
 Rétrospective quotidienne et automatique des sessions **GitHub Copilot CLI**. Chaque jour, sur le poste du développeur, un job analyse les sessions terminées. Pour chaque agent ou skill utilisé, il classe ce qui s'est passé en `erreur`, `bon_coup` ou `amelioration`, puis envoie le résultat en logs OTLP/HTTP à une application d'observabilité.
 
-Le but est d'améliorer les agents et les skills. Par défaut, le service de modèles Copilot reçoit un résumé structuré et de courts passages des définitions installées. Les messages et erreurs de session restent exclus. Le collecteur OTLP ne reçoit que des constats pseudonymisés. Les commandes `--digest`, `--lister` et `--status` fonctionnent hors ligne.
+Le but est d'améliorer les agents et les skills. Par défaut, Copilot reçoit un résumé structuré avec de courts extraits des messages, des erreurs et des définitions installées. Le collecteur OTLP ne reçoit que des constats pseudonymisés. Les commandes `--digest`, `--lister` et `--status` fonctionnent hors ligne.
 
-> **Mise à jour depuis 1.0** : l'installateur conserve `config.env`, mais l'ancienne valeur par défaut `SESSION_RETRO_EXCERPTS=1` ne transmet plus d'extraits, y compris dans l'environnement. Remplacez-la par `0` pour lever l'avertissement. Seule la valeur explicite `copilot` active les extraits. Vérifiez `--status`. Configurez un collecteur HTTPS et un fichier `otlp-headers` privé si vous utilisiez les en-têtes OTEL globaux. Les empreintes SHA-256 de définitions ne sont plus exportées, même lors de la reprise d'une ancienne file.
+> **Mise à jour** — L'installateur conserve `config.env`. La valeur `1` active les extraits, y compris dans un ancien fichier de configuration. La valeur `0` continue de les désactiver. Vérifiez les deux réglages avec `--status`. Configurez un collecteur HTTPS et un fichier `otlp-headers` privé si vous utilisiez les en-têtes OTEL globaux. Les empreintes SHA-256 de définitions ne sont plus exportées, même lors de la reprise d'une ancienne file.
 
 ## Ce que reçoit le collecteur OTLP
 
@@ -57,12 +57,12 @@ Le résumé `--digest` et la classification utilisent le même rapprochement. `d
 
 Si le journal fournit le contenu chargé, la comparaison en mémoire distingue `identique` et `differente`. Sans cette preuve, la version installée sert de référence actuelle. Un autre chemin déclaré est signalé. Le rapport affiche la couverture et les numéros de ligne, sans recopier le texte. La synthèse classe les actions par gravité, nombre de sessions distinctes puis confiance. Pour chaque cible, le dénominateur inclut aussi les sessions classées sans constat.
 
-Les deux réglages sont indépendants et s'appliquent également à `--rapport` et `--dry-run`.
+Les deux réglages sont indépendants et s'appliquent également à `--rapport` et `--dry-run`. Les extraits sont transmis automatiquement par défaut, y compris si les clés sont absentes. La valeur `0` désactive chaque source séparément. L'ancienne valeur `copilot` reste équivalente à `1`.
 
-- `SESSION_RETRO_DEFINITION_EXCERPTS=copilot` est le réglage par défaut, y compris lors d'une mise à jour si la clé est absente. Copilot peut recevoir jusqu'à quatre passages par définition, en privilégiant les lignes associées aux erreurs et les thèmes pertinents. La valeur `0` conserve uniquement les indices structurés de la définition.
-- `SESSION_RETRO_EXCERPTS=0` exclut les extraits de messages et d'erreurs. Seule la valeur explicite `copilot` les active.
+- `SESSION_RETRO_DEFINITION_EXCERPTS=1` joint jusqu'à quatre passages par définition, en privilégiant les lignes associées aux erreurs et les thèmes pertinents.
+- `SESSION_RETRO_EXCERPTS=1` joint de courts extraits des messages et des erreurs de session.
 
-Chaque extrait fait au plus 240 caractères. Malgré le masquage, il peut contenir des informations sensibles et apparaître dans les arguments ou le journal du CLI. Inspectez `--digest` hors ligne avant de décider. Aucun passage, numéro de ligne, indice ou empreinte de définition ne rejoint la file OTLP.
+Chaque extrait fait au plus 240 caractères. Malgré le masquage, il peut contenir des informations sensibles et apparaître dans les arguments ou le journal du CLI. Utilisez `--digest` pour examiner le résumé hors ligne. Aucun passage, numéro de ligne, indice ou empreinte de définition ne rejoint la file OTLP.
 
 ## Installation
 
@@ -178,7 +178,7 @@ Pour une évaluation réelle, préparez un répertoire jetable contenant `sessio
 {"session":"exemple-b","attendus":[]}
 ```
 
-Pour appeler le vrai modèle, ajoutez `--racine /chemin/du/jeu --copilot copilot` à la première commande et remplacez le fichier d'annotations. Le service Copilot reçoit les résumés sans extraits de session, avec les passages des définitions du corpus sauf si la variable d'environnement `SESSION_RETRO_DEFINITION_EXCERPTS=0` est définie. Le CLI doit pouvoir s'authentifier avec un `COPILOT_HOME` temporaire. Le script utilise les plafonds de tokens par défaut et ne fait aucun export OTLP. Il produit les `obtenus` de tous les lots validés sans identifiants de session, ou indique le statut `rejetee` ou `reportee`.
+Pour appeler le vrai modèle, ajoutez `--racine /chemin/du/jeu --copilot copilot` à la première commande et remplacez le fichier d'annotations. Par défaut, les résumés envoyés à Copilot comprennent les extraits de session et de définition du corpus. Le script d'évaluation respecte les variables d'environnement `SESSION_RETRO_EXCERPTS` et `SESSION_RETRO_DEFINITION_EXCERPTS`. Le CLI doit pouvoir s'authentifier avec un `COPILOT_HOME` temporaire. Le script utilise les plafonds de tokens par défaut et ne fait aucun export OTLP. Il produit les `obtenus` de tous les lots validés sans identifiants de session, ou indique le statut `rejetee` ou `reportee`.
 
 La seconde commande reste hors ligne. `taux_classification` indique la proportion de sessions classées. `global` et `par_type` mesurent la précision et le rappel sur ces sessions. `corpus_complet` compte aussi comme faux négatifs les constats attendus des sessions rejetées ou reportées. Si une ancienne ligne de rejet ou de report ne contient pas d'annotations, `sans_annotations` la signale et `corpus_complet` vaut `null`. Une métrique sans dénominateur vaut également `null`.
 
@@ -201,7 +201,7 @@ Si le format diffère, seul `scripts/copilot_format.py` est à adapter.
 >
 > Une fois par jour, un script local analyse vos sessions Copilot CLI terminées pour repérer ce qui fonctionne et ce qui coince dans les agents et les skills que vous utilisez.
 >
-> **Vers Copilot** — le service reçoit un résumé structuré et, par défaut, jusqu'à quatre passages de 240 caractères par définition installée. Pour y renoncer, utilisez `SESSION_RETRO_DEFINITION_EXCERPTS=0`. Les extraits de messages et d'erreurs demandent une activation séparée avec `SESSION_RETRO_EXCERPTS=copilot`. Le masquage reste imparfait. Vérifiez les deux réglages avec `--status`.
+> **Vers Copilot** — le service reçoit par défaut un résumé structuré avec des extraits de messages, d'erreurs et de définitions. Le masquage reste imparfait. Utilisez `SESSION_RETRO_EXCERPTS=0` pour les désactiver côté session et `SESSION_RETRO_DEFINITION_EXCERPTS=0` pour les définitions. Vérifiez les deux réglages avec `--status`.
 >
 > **Vers le collecteur OTLP :** pas de texte libre de session. Les logs contiennent des catégories, suggestions, sévérités et niveaux de confiance, des compteurs, des heures arrondies, les noms autorisés et des pseudonymes HMAC. Ces données peuvent être rapprochées entre sessions ; elles ne sont pas anonymes.
 >
