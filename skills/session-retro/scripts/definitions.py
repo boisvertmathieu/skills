@@ -100,7 +100,7 @@ def _lire(racine: Path, type_: str, nom: str) -> Tuple[str, Optional[Document]]:
 class Catalogue:
     """Une seule lecture par (type, nom) et par exécution, y compris les absences."""
 
-    def __init__(self, racine: Path, passages: bool = False):
+    def __init__(self, racine: Path, passages: bool = True):
         self.racine = racine
         self.passages = passages
         self.cache: Dict[Tuple[str, str], Tuple[str, Optional[Document]]] = {}

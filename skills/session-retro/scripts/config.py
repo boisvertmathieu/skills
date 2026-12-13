@@ -74,7 +74,7 @@ DEFAUTS: Dict[str, str] = {
     "SESSION_RETRO_COPILOT_BIN": "copilot",
     "SESSION_RETRO_COPILOT_HOME": "",
     "SESSION_RETRO_GITHUB_HOME": "~/.github",
-    "SESSION_RETRO_DEFINITION_EXCERPTS": "0",
+    "SESSION_RETRO_DEFINITION_EXCERPTS": "copilot",
     "SESSION_RETRO_EXTRA_PATH": "",
     "SESSION_RETRO_MODEL": "fusion",
     "SESSION_RETRO_FUSION_TIER": "high",
@@ -264,7 +264,10 @@ def charger(fichier: Optional[Path] = None) -> Config:
     if not config.chemin("SESSION_RETRO_GITHUB_HOME").is_absolute():
         raise ErreurConfig("SESSION_RETRO_GITHUB_HOME doit être un chemin absolu ou commencer par ~/.")
     if config.extraits_definitions:
-        config.avertissements.append("Copilot peut recevoir des passages des définitions locales.")
+        config.avertissements.append(
+            "Copilot peut recevoir des passages des définitions locales. "
+            "Utilisez SESSION_RETRO_DEFINITION_EXCERPTS=0 pour les désactiver."
+        )
     elif config.texte("SESSION_RETRO_DEFINITION_EXCERPTS").strip() != "0":
         config.avertissements.append("SESSION_RETRO_DEFINITION_EXCERPTS ignoré, passages désactivés.")
     if config.extraits:

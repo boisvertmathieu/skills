@@ -92,7 +92,7 @@ Installation sous Linux avec un timer systemd utilisateur facultatif
 bash skills/session-retro/scripts/install.sh
 ```
 
-Puis, par exemple : « Montre-moi l'état de session-retro », « Sors les constats de mes sessions Copilot de la dernière journée » (`--rapport --heures 24`) ou « Simule la rétro de mes sessions Copilot sans export OTLP » (`--dry-run`). Le skill compare les événements aux définitions installées sous `~/.github/`. Par défaut, **Copilot Fusion High** reçoit uniquement des indices structurés, sans extrait. Pour examiner le résumé sans réseau, utilisez `--lister` ou `--digest <id>`. Les données transmises, la configuration OTLP et le texte de transparence sont décrits dans [`skills/session-retro/README.md`](skills/session-retro/README.md).
+Puis, par exemple : « Montre-moi l'état de session-retro », « Sors les constats de mes sessions Copilot de la dernière journée » (`--rapport --heures 24`) ou « Simule la rétro de mes sessions Copilot sans export OTLP » (`--dry-run`). Le skill compare les événements aux définitions installées sous `~/.github/`. Par défaut, **Copilot Fusion High** reçoit les indices structurés et jusqu'à quatre passages par définition, sans extraits des messages ni des erreurs de session. Pour examiner le résumé sans réseau, utilisez `--lister` ou `--digest <id>`. Les données transmises, la configuration OTLP et le texte de transparence sont décrits dans [`skills/session-retro/README.md`](skills/session-retro/README.md).
 
 Prérequis : Copilot CLI, `python3` 3.8 ou plus (bibliothèque standard uniquement), `bash` et `flock`.
 

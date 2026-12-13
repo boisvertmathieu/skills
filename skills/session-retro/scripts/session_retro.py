@@ -463,7 +463,7 @@ def afficher_statut(cfg: configuration.Config) -> int:
     print(f"Dossier d'état : {cfg.dossier_etat}")
     print(f"Collecteur OTLP : {hote}" + (" (valeur fictive, export désactivé)" if configuration.est_endpoint_fictif(hote) else ""))
     print(f"Modèle : {_modele_affiche(cfg)}")
-    print("Extraits transmis à Copilot : " + ("oui" if cfg.extraits else "non"))
+    print("Extraits de session transmis à Copilot : " + ("oui" if cfg.extraits else "non"))
     print(f"Définitions locales : {cfg.chemin('SESSION_RETRO_GITHUB_HOME')}")
     print("Passages de définitions transmis à Copilot : " + ("oui" if cfg.extraits_definitions else "non"))
     if not cfg.extraits:

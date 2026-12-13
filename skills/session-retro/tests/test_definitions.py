@@ -20,7 +20,7 @@ CORPUS = DOSSIER_TESTS / "fixtures/pertinence"
 
 class TestPertinence(unittest.TestCase):
     def setUp(self):
-        self.catalogue = definitions.Catalogue(CORPUS / "github")
+        self.catalogue = definitions.Catalogue(CORPUS / "github", passages=False)
         self.sessions = {s.identifiant: s for s in copilot_format.lister_sessions(CORPUS)}
 
     def extraire(self, nom):
@@ -89,7 +89,25 @@ class TestDefinitions(TestAvecEnvironnement):
             self.agent.unlink()
             self.assertEqual(self.cible(SESSION_C)["definition"]["mentions"], {"arret": 1})
 
-    def test_anciens_consentements_ne_transmettent_aucun_passage(self):
+    def test_definitions_actives_par_defaut_sans_messages_et_desactivation_explicite(self):
+        with mock.patch.dict(os.environ), mock.patch.object(
+                llm, "appeler_copilot", wraps=llm.appeler_copilot) as appel:
+            del os.environ["SESSION_RETRO_DEFINITION_EXCERPTS"]
+            del os.environ["SESSION_RETRO_EXCERPTS"]
+            for session, texte in ((SESSION_A, "DonnéePrivée"), (SESSION_C, "Vérifier les permissions.")):
+                resultat = self.lancer("--dry-run", "--session", session)
+                self.assertEqual(resultat["code"], 0, resultat["stderr"])
+                resume = appel.call_args.args[0].rsplit("```json\n", 1)[1].split("\n```", 1)[0]
+                cible = json.loads(resume)["cibles"][0]
+                self.assertIn(texte, " ".join(cible["definition"]["passages"]))
+                self.assertNotIn("test123", resume)
+                self.assertFalse(any("extrait" in e for e in cible["chronologie"]))
+                self.assertNotIn(texte, resultat["stdout"])
+            (self.config / "config.env").write_text("SESSION_RETRO_DEFINITION_EXCERPTS=0\n", encoding="utf-8")
+            self.assertNotIn("passages", self.cible()["definition"])
+            self.assertIn("Passages de définitions transmis à Copilot : non", self.lancer("--status")["stdout"])
+
+    def test_zero_et_valeurs_inconnues_ne_transmettent_aucun_passage(self):
         for valeur in ("0", "1", "true"):
             with mock.patch.dict(os.environ, {"SESSION_RETRO_DEFINITION_EXCERPTS": valeur,
                                               "SESSION_RETRO_EXCERPTS": "copilot"}):

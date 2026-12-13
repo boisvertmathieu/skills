@@ -175,7 +175,7 @@ class TestAntiFuite(TestAvecEnvironnement):
         with mock.patch.dict(os.environ):
             del os.environ["SESSION_RETRO_EXCERPTS"]
             statut = self.lancer("--status")
-            self.assertIn("Extraits transmis à Copilot : non", statut["stdout"])
+            self.assertIn("Extraits de session transmis à Copilot : non", statut["stdout"])
             self.assertIn("extraits désactivés", statut["stderr"])
             with mock.patch.object(llm, "appeler_copilot", wraps=llm.appeler_copilot) as appel:
                 self.lancer("--dry-run", "--session", SESSION_A)

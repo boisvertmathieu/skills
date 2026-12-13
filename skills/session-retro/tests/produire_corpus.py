@@ -1,6 +1,7 @@
-"""Classe les sessions annotées sans extraits ni export OTLP. Faux Copilot par défaut."""
+"""Classe les sessions annotées sans extraits de session ni export OTLP. Faux Copilot par défaut."""
 import argparse
 import json
+import os
 import sys
 import tempfile
 from pathlib import Path
@@ -77,6 +78,8 @@ def main():
             "SESSION_RETRO_COPILOT_BIN": args.copilot,
             "SESSION_RETRO_COPILOT_HOME": str(args.copilot_home or dossier),
             "SESSION_RETRO_GITHUB_HOME": str(args.github.resolve()),
+            "SESSION_RETRO_DEFINITION_EXCERPTS": os.environ.get(
+                "SESSION_RETRO_DEFINITION_EXCERPTS", config.DEFAUTS["SESSION_RETRO_DEFINITION_EXCERPTS"]),
             "SESSION_RETRO_MODEL": args.modele, "SESSION_RETRO_FUSION_TIER": args.niveau_fusion,
             "SESSION_RETRO_DEV_ID_SOURCE": "user", "SESSION_RETRO_EXCERPTS": "0",
             "SESSION_RETRO_NOMS_AUTORISES_FILE": str(Path(dossier) / "noms"),
