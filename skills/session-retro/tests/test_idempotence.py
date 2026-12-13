@@ -703,6 +703,82 @@ class TestCopilotEnEchec(TestAvecEnvironnement):
         self.assertEqual(echec["code"], 1)
         self.assertEqual(compteur.read_text(encoding="utf-8").splitlines(), ["MyCustom-Model"])
 
+    def test_modele_vide_permissions_statut_tri_rapport_et_repli_usage(self):
+        import session_retro
+
+        # Modèle vidé explicitement : affichage clair dans --status et --rapport (jamais de `` vide).
+        with mock.patch.dict(os.environ, {"SESSION_RETRO_MODEL": "", "FAKE_COPILOT_MODE": "valide"}):
+            statut = self.lancer("--status")
+            rapport = self.lancer("--rapport", "--session", SESSION_A)
+        self.assertEqual(statut["code"], 0)
+        self.assertIn("Modèle : défaut Copilot CLI\n", statut["stdout"])
+        self.assertEqual(rapport["code"], 0, rapport["stderr"])
+        self.assertIn("`défaut Copilot CLI`", rapport["stdout"])
+        self.assertNotIn("``", rapport["stdout"])
+
+        # --status signale un fichier secret trop permissif et tolère un fichier planificateur corrompu.
+        headers = self.config / "otlp-headers"
+        headers.write_text("Authorization=Bearer test\n", encoding="utf-8")
+        headers.chmod(0o644)
+        (self.config / "planificateur").write_bytes(b"\xff\xfe")
+        try:
+            statut_perm = self.lancer("--status")
+        finally:
+            headers.chmod(0o600)
+            (self.config / "planificateur").unlink()
+        self.assertEqual(statut_perm["code"], 0)
+        self.assertIn("chmod 600", statut_perm["stderr"])
+
+        # Tri déterministe des actions prioritaires par fréquence puis gravité puis code, et session assainie.
+        cfg = session_retro.configuration.charger()
+        ex = session_retro.Execution(cfg, dry_run=True, max_sessions=5, max_tokens=10000, rapport=True)
+        ex.bilan["findings"] = 2
+        cpt = {k: 0 for k in ("invocations", "appels_outils", "echecs_outils", "refus_permission",
+                              "messages_utilisateur", "interruptions", "erreurs", "duree_s", "tokens")}
+        ex.constats_locaux = [
+            {
+                "session": "id`1\nfake", "date_session": "2026-11-02T09:00:00Z",
+                "cible_type": "skill", "cible_nom": "s1", "cible_origine": "personnel",
+                "cible_declenchement": "agent", "categorie": "amelioration", "type": "echec_execution",
+                "severite": "faible", "confiance": 0.7, "suggestions": ["EXEMPLE_A_AJOUTER"],
+                "compteurs": cpt, "signaux": {},
+            },
+            {
+                "session": "id2", "date_session": "2026-11-02T10:00:00Z",
+                "cible_type": "skill", "cible_nom": "s2", "cible_origine": "personnel",
+                "cible_declenchement": "agent", "categorie": "erreur", "type": "echec_execution",
+                "severite": "critique", "confiance": 0.9, "suggestions": ["SCRIPT_A_FIABILISER"],
+                "compteurs": cpt, "signaux": {},
+            },
+        ]
+        md = session_retro.formater_rapport_local(ex, 24)
+        self.assertLess(md.index("`SCRIPT_A_FIABILISER`"), md.index("`EXEMPLE_A_AJOUTER`"))
+        self.assertNotIn("`id`1", md)
+        self.assertIn("`id'1 fak`", md)
+
+        # Repli --fusion-tier -> --effort sur "not recognized" et purge d'un usage.json nul résiduel.
+        binaire = self.temp / "copilot-stale-usage"
+        binaire.write_text(
+            "#!/usr/bin/env python3\n"
+            "import json, sys\n"
+            "args = sys.argv[1:]\n"
+            "if '--fusion-tier' in args:\n"
+            "    with open(args[args.index('--usage-output-file') + 1], 'w', encoding='utf-8') as f:\n"
+            "        json.dump({'totalTokens': 0}, f)\n"
+            "    print(\"Option '--fusion-tier' is not recognized\", file=sys.stderr)\n"
+            "    sys.exit(1)\n"
+            "assert '--effort' in args\n"
+            "print(json.dumps({'version': '1.0', 'findings': []}))\n",
+            encoding="utf-8",
+        )
+        binaire.chmod(0o700)
+        with mock.patch.dict(os.environ, {"SESSION_RETRO_COPILOT_BIN": str(binaire)}):
+            res = self.lancer("--dry-run", "--session", SESSION_A)
+        self.assertEqual(res["code"], 0, res["stderr"])
+        bilan = self.etat_json()["derniere_execution"]["bilan"]
+        self.assertGreater(bilan["tokens_estimes"], 0)
+        self.assertEqual(bilan["tokens"], bilan["tokens_estimes"])
+
 
 class TestSansCle(TestAvecEnvironnement):
     def test_cle_absente(self):

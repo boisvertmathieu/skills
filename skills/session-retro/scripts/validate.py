@@ -230,8 +230,9 @@ def main(argv: Optional[List[str]] = None) -> int:
     args = parser.parse_args(argv)
     try:
         texte = sys.stdin.read() if args.fichier == "-" else Path(args.fichier).read_text(encoding="utf-8-sig")
-    except OSError as exc:
-        print(f"fichier illisible : {exc.strerror or exc}", file=sys.stderr)
+    except (OSError, UnicodeDecodeError) as exc:
+        detail = getattr(exc, "strerror", None) or "encodage UTF-8 invalide"
+        print(f"fichier illisible : {detail}", file=sys.stderr)
         return 1
     try:
         valeur = charger_json_strict(texte)

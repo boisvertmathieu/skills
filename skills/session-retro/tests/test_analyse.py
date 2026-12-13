@@ -269,6 +269,33 @@ class TestAttribution(unittest.TestCase):
         self.assertEqual([e["t"] for e in cible.chronologie], [10, 30, 30])
         self.assertEqual(cible.signaux.get("authentification_requise"), 1)
 
+    def test_agent_fin_direct_sans_outil_intermediaire_et_priorite_dependance(self):
+        # Un seul sous-agent ouvert sans instance connue reçoit sa fin directe portant un agentId d'instance.
+        bilan = extraire(
+            fait("agent_debut", appel="tc1", nom="explore"),
+            fait("agent_fin", appel="inst-99", nom="explore", succes=True, duree_ms=5000, tokens=300),
+        )
+        cible, = bilan.cibles
+        self.assertEqual(cible.signaux, {"agents_termines": 1})
+        self.assertEqual(cible.compteurs["duree_s"], 5)
+        self.assertEqual(cible.compteurs["tokens"], 300)
+
+        # Deux sous-agents ouverts en parallèle sans instance : ne jamais deviner sur agent_fin.
+        paralleles = extraire(
+            fait("agent_debut", appel="tc1", nom="a"),
+            fait("agent_debut", appel="tc2", nom="b"),
+            fait("agent_fin", appel="inst-inconnu", succes=True),
+        )
+        self.assertEqual([c.signaux for c in paralleles.cibles], [{"agents_sans_fin": 1}, {"agents_sans_fin": 1}])
+
+        # Erreur Node/Python combinant Cannot find module et ENOENT -> dependance_manquante.
+        dep, = extraire(
+            fait("skill", nom="s"),
+            fait("outil", nom="node", succes=False, texte="Error: Cannot find module 'zod' (ENOENT)"),
+        ).cibles
+        self.assertEqual(dep.signaux.get("dependance_manquante"), 1)
+        self.assertNotIn("fichier_absent", dep.signaux)
+
 
 class TestLots(TestAvecEnvironnement):
     def setUp(self):

@@ -258,8 +258,9 @@ _DIAGNOSTICS_COPILOT = (
      "modèle indisponible : vérifiez SESSION_RETRO_MODEL et SESSION_RETRO_FUSION_TIER"),
 )
 _MOTIF_OPTION_FUSION = re.compile(
-    r"(?:unknown|unrecognized|invalid|no such)\s+(?:option|flag|arguments?)|"
+    r"(?:unknown|unrecognized|unsupported|invalid|no such)\s+(?:cli\s+)?(?:option|flag|arguments?)|"
     r"unexpected\s+(?:argument|option|flag)|"
+    r"not\s+(?:recognized|supported)|"
     r"flag\s+provided\s+but\s+not\s+defined",
     re.I,
 )
@@ -326,6 +327,7 @@ def appeler_copilot(
             if resultat.returncode != 0:
                 if (i == 0 and len(options_fusion) > 1 and not tokens
                         and _option_fusion_inconnue(resultat.stderr, resultat.stdout)):
+                    fichier_usage.unlink(missing_ok=True)
                     continue
                 indice = _diagnostic_copilot(resultat.stderr, resultat.stdout)
                 raise ErreurAnalyse(

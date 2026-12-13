@@ -66,7 +66,7 @@ rm -f "$CONFIG_DIR/planificateur"
 # --- Copie du skill (jamais un dossier installé « sur place »)
 if [ "$MODE" = "copie" ] && [ -n "$DESTINATION" ] && [ -d "$DESTINATION" ]; then
   case "$DESTINATION" in
-    */session-retro) rm -rf "$DESTINATION"; info "skill retiré de $DESTINATION" ;;
+    */session-retro) rm -rf -- "$DESTINATION"; info "skill retiré de $DESTINATION" ;;
     *) echo "avertissement : destination inattendue, non supprimée : $DESTINATION" >&2 ;;
   esac
 fi

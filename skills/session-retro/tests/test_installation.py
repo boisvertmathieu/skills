@@ -299,3 +299,25 @@ class TestPlanification(unittest.TestCase):
         self.assertTrue(all(octet < 128 for octet in brut), "register-task.ps1 doit rester en ASCII pur")
         self.assertGreater(brut.count(b"\r\n"), 0)
         self.assertEqual(brut.count(b"\n"), brut.count(b"\r\n"), "register-task.ps1 doit utiliser CRLF")
+
+    def test_install_sur_place_preserve_permissions_modules_lib(self):
+        import shutil
+        import stat
+
+        with tempfile.TemporaryDirectory() as temp:
+            base = Path(temp)
+            home = base / "home"
+            home.mkdir()
+            copie = base / "session-retro"
+            shutil.copytree(DOSSIER_SKILL, copie)
+            (copie / "scripts/config.py").chmod(0o644)
+            (copie / "scripts/planification.sh").chmod(0o644)
+            env = {"HOME": str(home), "PATH": "/usr/bin:/bin", "LANG": "C.UTF-8"}
+            subprocess.run(
+                ["bash", str(copie / "scripts/install.sh"), "--sur-place", "--planificateur", "aucun"],
+                env=env, capture_output=True, text=True, check=True,
+            )
+            self.assertFalse((copie / "scripts/config.py").stat().st_mode & stat.S_IXUSR)
+            self.assertFalse((copie / "scripts/planification.sh").stat().st_mode & stat.S_IXUSR)
+            for nom in ("install.sh", "uninstall.sh", "run.sh", "session_retro.py", "validate.py"):
+                self.assertTrue((copie / "scripts" / nom).stat().st_mode & stat.S_IXUSR, nom)

@@ -33,6 +33,12 @@ _INDICES_ERREUR = (
         r"\bEACCES\b|\bEPERM\b|\bEROFS\b",
         re.I,
     )),
+    ("dependance_manquante", re.compile(
+        r"no module named|cannot find (?:module|package)|module not found|\bERR_MODULE_NOT_FOUND\b|"
+        r"modulenotfounderror|import ?error|package [^\r\n]{1,120}? not found|"
+        r"could not find a version that satisfies|no matching distribution found|missing (?:dependency|dependencies|package)",
+        re.I,
+    )),
     ("fichier_absent", re.compile(
         r"no such file or directory|aucun fichier ou dossier|cannot find the (?:path|file) specified|"
         r"file not found|filenotfounderror|path does not exist|\bENOENT\b",
@@ -42,12 +48,6 @@ _INDICES_ERREUR = (
     ("option_invalide", re.compile(
         r"unknown (?:option|flag)|unrecognized (?:option|arguments?|flags?)|unexpected (?:argument|flag|option)|"
         r"invalid (?:option|argument|flag)|option inconnue|flag provided but not defined|no such option",
-        re.I,
-    )),
-    ("dependance_manquante", re.compile(
-        r"no module named|cannot find (?:module|package)|module not found|\bERR_MODULE_NOT_FOUND\b|"
-        r"modulenotfounderror|import ?error|package [^\r\n]{1,120}? not found|"
-        r"could not find a version that satisfies|no matching distribution found|missing (?:dependency|dependencies|package)",
         re.I,
     )),
     ("erreur_syntaxe", re.compile(
@@ -85,11 +85,13 @@ _REMPLACEMENTS: List[Tuple["re.Pattern[str]", str]] = [
     (re.compile(r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b"), "[secret]"),
     (re.compile(r"\bxox[abposr]-[A-Za-z0-9-]{10,}"), "[secret]"),
     (re.compile(r"\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}"), "[jeton]"),
-    (re.compile(r'''(?i)("authorization\s*:\s*)[^"\r\n]+'''), r"\1[secret]"),
-    (re.compile(r'''(?i)('authorization\s*:\s*)[^'\r\n]+'''), r"\1[secret]"),
+    (re.compile(r'''(?i)("(?:proxy-)?authorization\s*:\s*)[^"\r\n]+'''), r"\1[secret]"),
+    (re.compile(r'''(?i)('(?:proxy-)?authorization\s*:\s*)[^'\r\n]+'''), r"\1[secret]"),
+    (re.compile(r'''(?i)\b((?:proxy-)?authorization["']\s*:\s*)(?:"[^"\r\n]*"|'[^'\r\n]*')'''), r"\1[secret]"),
+    (re.compile(r'''(?i)(?<![A-Za-z0-9_"'-])((?:proxy-)?authorization\s*:\s*)(?!\[secret\](?:["']|\s|$))[^\r\n]+'''), r"\1[secret]"),
     (
         re.compile(
-            r'''(?i)\b(authorization["']?\s*[:=]\s*)'''
+            r'''(?i)\b((?:proxy-)?authorization\s*=\s*)'''
             r'''(?:(?:bearer|basic|token|digest|api[_-]?key|negotiate|ntlm)\s+)?(?:"[^"]*"|'[^']*'|[^\s"']+)'''
         ),
         r"\1[secret]",
@@ -97,12 +99,12 @@ _REMPLACEMENTS: List[Tuple["re.Pattern[str]", str]] = [
     (re.compile(r'''(?i)("(?:set-)?cookie\s*:\s*)[^"\r\n]+'''), r"\1[secret]"),
     (re.compile(r'''(?i)('(?:set-)?cookie\s*:\s*)[^'\r\n]+'''), r"\1[secret]"),
     (re.compile(r'''(?i)\b((?:set-)?cookie["']\s*:\s*)(?:"[^"\r\n]*"|'[^'\r\n]*')'''), r"\1[secret]"),
-    (re.compile(r'''(?i)(?<!["'])\b((?:set-)?cookie\s*:\s*)[^\r\n]+'''), r"\1[secret]"),
+    (re.compile(r'''(?i)(?<![A-Za-z0-9_"'-])((?:set-)?cookie\s*:\s*)(?!\[secret\](?:["']|\s|$))[^\r\n]+'''), r"\1[secret]"),
     (re.compile(r"(?i)\b(bearer|basic)\s+[A-Za-z0-9._~+/=-]{8,}"), r"\1 [secret]"),
     (
         re.compile(
             r'''(?i)((?:^|[\s(])--(?:[a-z0-9_-]{1,64}[_-])?(?:(?:api|access|account|private|secret|auth|signing|ssh|encryption|'''
-            r'''master|session|jwt|hmac)[_-]?key|client[_-]?secret|password|passwd|pwd|secret|token|cookie)\s+)'''
+            r'''master|session|jwt|hmac|subscription)[_-]?key|client[_-]?secret|password|passwd|pwd|secret|token|cookie)\s+)'''
             r'''(?:"[^"]*"|'[^']*'|[^\s"']+)'''
         ),
         r"\1[secret]",
@@ -130,7 +132,7 @@ _REMPLACEMENTS: List[Tuple["re.Pattern[str]", str]] = [
     ),
     (
         re.compile(
-            r'''(?i)([?&](?:sig|signature|x-amz-signature|x-amz-security-token|x-goog-signature|'''
+            r'''(?i)([?&#](?:sig|signature|x-amz-signature|x-amz-security-token|x-goog-signature|'''
             r'''(?:api|access|auth|client|secret)[_-]?(?:key|token|secret)|token|key|password|secret)=)[^&\s"'<>)]+'''
         ),
         r"\1[secret]",
@@ -138,19 +140,20 @@ _REMPLACEMENTS: List[Tuple["re.Pattern[str]", str]] = [
     (
         re.compile(
             r'''(?i)(?<![A-Za-z0-9_-])((?:[A-Za-z0-9_-]{0,64}[_-])?(?:(?:api|access|account|private|secret|auth|signing|ssh|encryption|'''
-            r'''master|session|jwt|hmac)[_-]?key|client[_-]?secret|password|passwd|pwd|secret|token|'''
+            r'''master|session|jwt|hmac|subscription)[_-]?key|client[_-]?secret|password|passwd|pwd|secret|token|'''
             r'''x-api-key|cookie|mot[_ ]de[_ ]passe))'''
-            r'''(["']?\s*[:=]\s*)(?!\[(?:secret|jeton|cle_privee)\](?:$|[\s"'(),;:\]}&]))(?:"[^"]*"|'[^']*'|[^\s"']+)'''
+            r'''(["']?\s*[:=]\s*)(?!\[(?:secret|jeton|cle_privee)\](?:$|[\s"'(),;:\]}&]))'''
+            r'''(?:(?:bearer|basic|token|api[_-]?key)\s+)?(?:"[^"]*"|'[^']*'|[^\s"']+)'''
         ),
         r"\1\2[secret]",
     ),
-    (re.compile(r"\b([A-Za-z][A-Za-z0-9+.-]*://)[^/\s@]+@"), r"\1[identifiants]@"),
+    (re.compile(r"\b([A-Za-z][A-Za-z0-9+.-]*://)[^/\s?#]+@"), r"\1[identifiants]@"),
     (re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}"), "[courriel]"),
-    (re.compile(r"\b[A-Za-z0-9+/_=-]{40,}\b"), "[valeur_longue]"),
+    (re.compile(r'''(?i)(?:\\|/){2}wsl(?:\.localhost|\$)(?:\\|/)[^\\/\s"'(),;:\[\]{}<>`]+(?:\\|/)(?:home|mnt(?:\\|/)[a-z](?:\\|/)Users)(?:\\|/)[^\\/\s"'(),;:\[\]{}<>`]+'''), "~"),
     (re.compile(r'''(?i)/mnt/[a-z]/Users/[^/\s"'(),;:\[\]{}<>`]+'''), "~"),
-    (re.compile(r'''(?i)(?:\\|/){2}wsl(?:\.localhost|\$)(?:\\|/)[^\\/\s"'(),;:\[\]{}<>`]+(?:\\|/)home(?:\\|/)[^\\/\s"'(),;:\[\]{}<>`]+'''), "~"),
     (re.compile(r'''(?i)\b[A-Z]:(?:\\|/)Users(?:\\|/)[^\\/\s"'(),;:\[\]{}<>`]+'''), "~"),
     (re.compile(r'''(?:/home|/Users)/[^/\s"'(),;:\[\]{}<>`]+'''), "~"),
+    (re.compile(r"(?<![A-Za-z0-9+/_=-])[A-Za-z0-9+/_=-]{40,}(?![A-Za-z0-9+/_=-])"), "[valeur_longue]"),
 ]
 
 
@@ -300,6 +303,15 @@ def _occurrences(session: SessionLue) -> Tuple[List[_Occurrence], int]:
                 cle_agent = instances[appel]
             elif instance and instances.get(instance) in agents:
                 cle_agent = instances[instance]
+            elif len(libres) == 1:
+                ident = instance or appel
+                if not ident or (ident not in instances and ident not in ambigus):
+                    seul = next(iter(libres))
+                    nom_fin = fait.get("nom")
+                    if not nom_fin or agents[seul].cible.nom == nom_fin:
+                        cle_agent = seul
+                        if ident:
+                            instances[ident] = cle_agent
             if cle_agent is not None:
                 fermer_skill(cle_agent, fait)
                 occ = agents.pop(cle_agent)

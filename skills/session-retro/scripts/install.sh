@@ -120,7 +120,8 @@ else
   fi
   info "skill installé dans $DESTINATION"
 fi
-chmod +x "$DESTINATION/scripts/"*.sh "$DESTINATION/scripts/"*.py
+chmod +x "$DESTINATION/scripts/install.sh" "$DESTINATION/scripts/uninstall.sh" \
+  "$DESTINATION/scripts/run.sh" "$DESTINATION/scripts/session_retro.py" "$DESTINATION/scripts/validate.py"
 
 # --- 2. Configuration (rien n'est écrasé)
 umask 077

@@ -485,6 +485,96 @@ class TestExtracteur(unittest.TestCase):
             "`~` [~] <~> {~}",
         )
 
+    def test_nettoyer_authorization_base64_url_et_unc_mnt(self):
+        self.assertEqual(extract.nettoyer("Authorization: SSWS 00abc123def456"), "Authorization: [secret]")
+        self.assertEqual(
+            extract.nettoyer("Authorization: AWS4-HMAC-SHA256 Credential=abc/2026/s3, Signature=deadbeef1234"),
+            "Authorization: [secret]",
+        )
+        self.assertEqual(
+            extract.nettoyer(
+                "HTTP/1.1 200 OK\n"
+                "Authorization: AWS4-HMAC-SHA256 Credential=abc/2026/s3, Signature=deadbeef\n"
+                "Host: s3.amazonaws.com"
+            ),
+            "HTTP/1.1 200 OK Authorization: [secret] Host: s3.amazonaws.com",
+        )
+        self.assertEqual(
+            extract.nettoyer('curl -H "Proxy-Authorization: AWS4-HMAC-SHA256 Credential=abc, Signature=deadbeef" https://api.test'),
+            'curl -H "Proxy-Authorization: [secret]" https://api.test',
+        )
+        self.assertEqual(
+            extract.nettoyer('curl -H "Set-Cookie: sid=abc123; HttpOnly" https://api.test'),
+            'curl -H "Set-Cookie: [secret]" https://api.test',
+        )
+        self.assertEqual(
+            extract.nettoyer('{"Authorization": "SSWS 00abc123def456", "other": 1}'),
+            '{"Authorization": [secret], "other": 1}',
+        )
+        self.assertEqual(
+            extract.nettoyer("authorization=Bearer mysecret123 next=1"),
+            "authorization=[secret] next=1",
+        )
+        self.assertEqual(
+            extract.nettoyer('curl -H "X-API-Key: Bearer abc123" https://api.test'),
+            'curl -H "X-API-Key: [secret]" https://api.test',
+        )
+        self.assertEqual(
+            extract.nettoyer("Ocp-Apim-Subscription-Key: myazurekey123"),
+            "Ocp-Apim-Subscription-Key: [secret]",
+        )
+        self.assertEqual(
+            extract.nettoyer("key is YWJjZGVmZ2hpamtsbW5vcHFyc3R1dnd4eXoxMj== done"),
+            "key is [valeur_longue] done",
+        )
+        self.assertEqual(
+            extract.nettoyer("key is YWJjZGVmZ2hpamtsbW5vcHFyc3R1dnd4eXoxMjM0NTY= done"),
+            "key is [valeur_longue] done",
+        )
+        self.assertEqual(
+            extract.nettoyer("postgres://user:p@ssword@db.internal:5432/prod"),
+            "postgres://[identifiants]@db.internal:5432/prod",
+        )
+        self.assertEqual(
+            extract.nettoyer("https://example.com?email=alice@example.com"),
+            "https://example.com?email=[courriel]",
+        )
+        self.assertEqual(
+            extract.nettoyer("https://api.test/cb#sig=AbCdEf123&x=1"),
+            "https://api.test/cb#sig=[secret]&x=1",
+        )
+        self.assertEqual(extract.nettoyer(r"\\wsl.localhost\Ubuntu\mnt\c\Users\alice\projet"), r"~\projet")
+        self.assertEqual(extract.nettoyer("//wsl$/Ubuntu/mnt/c/Users/alice/code"), "~/code")
+
+    def test_blocs_erreur_mcp_et_session_reprise_conserve_debut(self):
+        with tempfile.TemporaryDirectory() as temp:
+            racine = Path(temp)
+            dossier = racine / "session-state" / "s-mcp"
+            dossier.mkdir(parents=True)
+            evenements = [
+                {"type": "session.start", "timestamp": "2026-11-02T09:00:00Z",
+                 "data": {"startTime": "2026-11-02T09:00:00Z"}},
+                {"type": "skill.invoked", "timestamp": "2026-11-02T09:01:00Z", "data": {"name": "s-mcp"}},
+                {"type": "tool.execution_complete", "timestamp": "2026-11-02T09:02:00Z",
+                 "data": {
+                     "toolCallId": "t1", "toolName": "mcp_tool",
+                     "result": {"isError": True, "content": [{"type": "text", "text": "Permission denied: /etc/secret"}]},
+                 }},
+                {"type": "session.start", "timestamp": "2026-11-02T10:00:00Z",
+                 "data": {"startTime": "2026-11-02T10:00:00Z"}},
+                {"type": "session.shutdown", "timestamp": "2026-11-02T10:05:00Z", "data": {"shutdownType": "routine"}},
+            ]
+            (dossier / "events.jsonl").write_text("\n".join(map(json.dumps, evenements)), encoding="utf-8")
+            lue = lire("s-mcp", racine, extraits=True)
+            self.assertEqual(lue.debut, datetime(2026, 11, 2, 9, 0, 0, tzinfo=timezone.utc))
+            ext = extract.extraire(lue, extraits=True)
+            self.assertEqual(ext.resume_session["duree_min"], 65)
+            cible, = ext.cibles
+            self.assertEqual(cible.compteurs["echecs_outils"], 1)
+            self.assertEqual(cible.signaux.get("acces_refuse"), 1)
+            self.assertEqual([e["t"] for e in cible.chronologie], [60, 120])
+            self.assertIn("Permission denied", cible.chronologie[1].get("extrait", ""))
+
     def test_variantes_format_copilot_et_parent_agents_et_oserror(self):
         with tempfile.TemporaryDirectory() as temp:
             base = Path(temp)

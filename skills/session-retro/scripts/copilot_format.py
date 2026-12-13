@@ -228,7 +228,11 @@ def _texte_resultat_echec(valeur: Any) -> str:
     if isinstance(valeur, str):
         return _texte(valeur)
     if isinstance(valeur, dict):
-        return _texte(valeur.get("content")) or _texte(valeur.get("detailedContent")) or _texte_erreur(valeur.get("error"))
+        return (
+            _texte_contenu(valeur.get("content"))
+            or _texte_contenu(valeur.get("detailedContent"))
+            or _texte_erreur(valeur.get("error"))
+        )
     return ""
 
 
@@ -385,7 +389,9 @@ def lire_session(session: SessionDisque, racine: Path, extraits: bool = False) -
             return fait
 
         if type_ == "session.start":
-            debut = lire_date(donnees.get("startTime")) or horodatage
+            debut_evt = lire_date(donnees.get("startTime")) or horodatage
+            if debut is None and debut_evt is not None:
+                debut = debut_evt
             contexte = donnees.get("context") if isinstance(donnees.get("context"), dict) else {}
             if isinstance(contexte.get("cwd"), str):
                 repertoire = contexte["cwd"]

@@ -246,6 +246,22 @@ class TestSkillEtCatalogue(unittest.TestCase):
                 cible = {"signaux": {}, "compteurs": {}, **cibles[finding["cible"]]}
                 self.assertTrue(llm.constat_etaye(finding, cible))
 
+    def test_cli_validate_fichier_non_utf8(self):
+        import contextlib
+        import io
+        import tempfile
+        from pathlib import Path
+        import validate
+
+        with tempfile.TemporaryDirectory() as temp:
+            mauvais = Path(temp) / "binaire.json"
+            mauvais.write_bytes(b"\xff\xfe\x00\x01")
+            err = io.StringIO()
+            with contextlib.redirect_stderr(err):
+                code = validate.main([str(mauvais)])
+        self.assertEqual(code, 1)
+        self.assertIn("fichier illisible", err.getvalue())
+
 
 if __name__ == "__main__":
     unittest.main()

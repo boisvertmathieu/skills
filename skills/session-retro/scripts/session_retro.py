@@ -97,7 +97,7 @@ def _chemin_windows_vers_wsl(chemin: Path, distro: str = "") -> str:
     unc = _MOTIF_UNC_WSL.match(brut)
     if unc:
         return unc.group(2).replace("\\", "/")
-    commande = ["wsl.exe", *(["-d", distro] if distro else []), "--", "wslpath", "-a", brut]
+    commande = ["wsl.exe", *(["-d", distro] if distro else []), "--exec", "wslpath", "-a", brut]
     try:
         res = subprocess.run(
             commande, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=10, check=False,
@@ -133,7 +133,11 @@ def _env_vers_wsl(env: Dict[str, str], distro: str = "") -> Dict[str, str]:
 
 def _deleguer_wsl(argv: List[str], script: Optional[Path] = None, distro: Optional[str] = None) -> int:
     """Exécute session_retro.py dans WSL afin d'utiliser la session GitHub Copilot de l'utilisateur."""
-    script_resolu = (script or Path(__file__)).resolve()
+    script_resolu = (
+        Path(__file__).resolve()
+        if script is None
+        else (script if _est_chemin_windows(str(script)) else script.resolve())
+    )
     distribution = (
         distro if distro is not None else os.environ.get("SESSION_RETRO_WSL_DISTRO", "").strip()
     ) or _distro_depuis_unc(script_resolu)
@@ -141,7 +145,7 @@ def _deleguer_wsl(argv: List[str], script: Optional[Path] = None, distro: Option
         journal("SESSION_RETRO_WSL_DISTRO invalide.")
         return CODE_CONFIG
     cible = _chemin_windows_vers_wsl(script_resolu, distribution)
-    commande = ["wsl.exe", *(["-d", distribution] if distribution else []), "--", "python3", "-X", "utf8", cible, *argv]
+    commande = ["wsl.exe", *(["-d", distribution] if distribution else []), "--exec", "python3", "-X", "utf8", cible, *argv]
     try:
         resultat = subprocess.run(commande, env=_env_vers_wsl(dict(os.environ), distribution), check=False)
         return resultat.returncode
@@ -514,6 +518,8 @@ class Execution:
 def _modele_affiche(cfg: configuration.Config) -> str:
     modele = cfg.modele
     niveau = cfg.niveau_fusion
+    if not modele:
+        return "défaut Copilot CLI"
     if modele == "fusion" and niveau:
         return f"{modele} {niveau}"
     return modele
@@ -522,6 +528,10 @@ def _modele_affiche(cfg: configuration.Config) -> str:
 def afficher_statut(cfg: configuration.Config) -> int:
     etat = Etat(cfg.dossier_etat)
     file = otlp.File(cfg.dossier_etat / "file")
+    for cle_secret in ("SESSION_RETRO_HMAC_KEY_FILE", "SESSION_RETRO_OTLP_HEADERS_FILE"):
+        avert = configuration.verifier_permissions(cfg.chemin(cle_secret))
+        if avert:
+            journal(f"avertissement : {avert}")
     statuts: Dict[str, int] = {}
     for entree in etat.donnees["sessions"].values():
         statuts[entree.get("statut", "?")] = statuts.get(entree.get("statut", "?"), 0) + 1
@@ -596,7 +606,7 @@ def lister_sessions_locales(cfg: configuration.Config, heures: Optional[int]) ->
 def formater_rapport_local(execution: Execution, heures: Optional[int], session_cible: Optional[str] = None) -> str:
     """Rapport local lisible pour rétroaction sur les agents et skills (jamais exporté en OTLP)."""
     if session_cible is not None:
-        fenetre = f"session {' '.join(session_cible.split())[:8]}"
+        fenetre = f"session {' '.join(session_cible.split()).replace('`', chr(39))[:8]}"
     elif heures is not None:
         fenetre = f"{heures} dernières heures"
     else:
@@ -605,10 +615,11 @@ def formater_rapport_local(execution: Execution, heures: Optional[int], session_
     ordre_cat = {"erreur": 0, "amelioration": 1, "bon_coup": 2}
     ordre_sev = {"critique": 0, "elevee": 1, "moyenne": 2, "faible": 3, "info": 4}
     bilan = execution.bilan
+    modele_md = _modele_affiche(execution.cfg).replace("`", "'")
     lignes = [
         f"# Rétrospective locale session-retro ({fenetre})",
         "",
-        f"- Modèle : `{_modele_affiche(execution.cfg)}` (local uniquement, aucun export OTLP)",
+        f"- Modèle : `{modele_md}` (local uniquement, aucun export OTLP)",
         f"- Sessions lues : {bilan['sessions_lues']} | analysées : {bilan['sessions_analysees']} | sans cible : {bilan['sessions_sans_cible']} | en cours : {bilan['sessions_en_cours']} | reportées : {bilan['sessions_reportees']} | rejetées : {bilan['sessions_en_echec']}",
         f"- Constats validés : {bilan['findings']} (erreurs : {sum(1 for c in execution.constats_locaux if c['categorie'] == 'erreur')}, améliorations : {sum(1 for c in execution.constats_locaux if c['categorie'] == 'amelioration')}, bons coups : {sum(1 for c in execution.constats_locaux if c['categorie'] == 'bon_coup')})",
     ]
@@ -652,19 +663,22 @@ def formater_rapport_local(execution: Execution, heures: Optional[int], session_
     par_cible: Dict[Tuple[str, str], List[Dict[str, Any]]] = {}
     actions_correctives: Counter = Counter()
     cibles_par_action: Dict[str, List[str]] = {}
+    gravite_par_action: Dict[str, int] = {}
     for constat in execution.constats_locaux:
         par_cible.setdefault((constat["cible_type"], constat["cible_nom"]), []).append(constat)
         if constat["categorie"] in ("erreur", "amelioration"):
             nom_affiche = f"{constat['cible_type']}:{' '.join(constat['cible_nom'].split()).replace('`', chr(39))}"
+            sev = ordre_sev[constat["severite"]]
             for code in constat["suggestions"]:
                 actions_correctives[code] += 1
+                gravite_par_action[code] = min(gravite_par_action.get(code, 99), sev)
                 if nom_affiche not in cibles_par_action.setdefault(code, []):
                     cibles_par_action[code].append(nom_affiche)
 
     if actions_correctives:
         lignes.append("")
         lignes.append("## Synthèse des actions prioritaires")
-        for code, nb in actions_correctives.most_common():
+        for code, nb in sorted(actions_correctives.items(), key=lambda kv: (-kv[1], gravite_par_action[kv[0]], kv[0])):
             sens = f" — {catalogue[code]}" if code in catalogue else ""
             concernees = ", ".join(f"`{c}`" for c in sorted(cibles_par_action[code]))
             lignes.append(f"- `{code}` ({nb}x, {concernees}){sens}")
@@ -678,9 +692,10 @@ def formater_rapport_local(execution: Execution, heures: Optional[int], session_
         lignes.append(f"## {type_cible} `{nom_propre}` ({len(elements)} constat(s))")
         elements.sort(key=lambda x: (ordre_cat[x["categorie"]], ordre_sev[x["severite"]], -x["confiance"], x["date_session"]))
         for c in elements:
+            sid_propre = " ".join(c["session"].split()).replace("`", "'")[:8]
             lignes.append(
                 f"- **[{c['categorie']}]** `{c['type']}` — sévérité `{c['severite']}`, confiance `{c['confiance']:.2f}` "
-                f"(session `{c['session'][:8]}`, {c['date_session']}, origine `{c['cible_origine']}`, déclenchement `{c['cible_declenchement']}`)"
+                f"(session `{sid_propre}`, {c['date_session']}, origine `{c['cible_origine']}`, déclenchement `{c['cible_declenchement']}`)"
             )
             if c["suggestions"]:
                 details = [f"`{code}` ({catalogue[code]})" if code in catalogue else f"`{code}`" for code in c["suggestions"]]
@@ -709,7 +724,10 @@ def formater_rapport_local(execution: Execution, heures: Optional[int], session_
 def planification(cfg: Optional[configuration.Config] = None) -> str:
     dossier_cfg = (cfg.dossier_configuration if cfg and cfg.dossier_configuration else configuration.dossier_config())
     marqueur = dossier_cfg / "planificateur"
-    etat = marqueur.read_text(encoding="utf-8").strip() if marqueur.is_file() else ""
+    try:
+        etat = marqueur.read_text(encoding="utf-8-sig").strip() if marqueur.is_file() else ""
+    except (OSError, UnicodeDecodeError):
+        etat = ""
     if shutil.which("systemctl"):
         try:
             sortie = subprocess.run(

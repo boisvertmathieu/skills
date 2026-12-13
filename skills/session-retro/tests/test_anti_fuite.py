@@ -314,6 +314,36 @@ class TestAntiFuite(TestAvecEnvironnement):
                 "/mnt/c/Users/dev/skills/session_retro.py",
             )
 
+    def test_delegation_wsl_utilise_exec_sans_shell(self):
+        import session_retro
+
+        appels = []
+
+        def faux_run(cmd, **kwargs):
+            appels.append(cmd)
+            res = mock.MagicMock()
+            res.returncode = 0
+            res.stdout = "/mnt/c/Users/dev/my$dir/session_retro.py\n" if "wslpath" in cmd else ""
+            return res
+
+        with mock.patch.object(session_retro.subprocess, "run", side_effect=faux_run):
+            code = session_retro._deleguer_wsl(
+                ["--digest", "$(echo pwned)"],
+                script=Path(r"C:\Users\dev\my$dir\session_retro.py"),
+                distro="Ubuntu",
+            )
+        self.assertEqual(code, 0)
+        self.assertEqual(len(appels), 2)
+        for cmd in appels:
+            self.assertIn("--exec", cmd)
+            self.assertNotIn("--", cmd)
+        self.assertEqual(appels[0], ["wsl.exe", "-d", "Ubuntu", "--exec", "wslpath", "-a", r"C:\Users\dev\my$dir\session_retro.py"])
+        self.assertEqual(
+            appels[1],
+            ["wsl.exe", "-d", "Ubuntu", "--exec", "python3", "-X", "utf8",
+             "/mnt/c/Users/dev/my$dir/session_retro.py", "--digest", "$(echo pwned)"],
+        )
+
     def test_bom_utf8_config_entetes_noms_cle(self):
         from pseudo import lire_cle
 
