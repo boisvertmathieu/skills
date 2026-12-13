@@ -12,23 +12,50 @@ fichiers en mode 600, jamais dans le dépôt.
 from __future__ import annotations
 
 import os
+import re
 import stat
 import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Dict, List, Optional
+from urllib.parse import urlsplit
 
-VERSION = "1.0.0"
+VERSION = "1.1.0"
 DOSSIER_SKILL = Path(__file__).resolve().parent.parent
+AVERTISSEMENT_ENDPOINT_FICTIF = (
+    "SESSION_RETRO_OTLP_ENDPOINT est encore la valeur fictive : l'export ira dans la file locale."
+)
+
+
+class ErreurConfig(ValueError):
+    pass
+
+
+def est_endpoint_fictif(url: str) -> bool:
+    return "example.invalid" in url.lower()
+
+
+def normaliser_modele(valeur: str) -> str:
+    """Normalise « fusion » en minuscules tout en préservant la casse des autres modèles."""
+    propre = valeur.strip()
+    return "fusion" if propre.lower() == "fusion" else propre
 
 
 def _xdg(variable: str, defaut: str) -> Path:
-    valeur = os.environ.get(variable)
-    return Path(valeur) if valeur else Path.home() / defaut
+    valeur = os.environ.get(variable, "").strip()
+    return Path(os.path.expanduser(valeur)) if valeur else Path.home() / defaut
 
 
-DOSSIER_CONFIG = _xdg("XDG_CONFIG_HOME", ".config") / "session-retro"
-DOSSIER_ETAT = _xdg("XDG_STATE_HOME", ".local/state") / "session-retro"
+def dossier_config() -> Path:
+    return _xdg("XDG_CONFIG_HOME", ".config") / "session-retro"
+
+
+def dossier_etat_defaut() -> Path:
+    return _xdg("XDG_STATE_HOME", ".local/state") / "session-retro"
+
+
+DOSSIER_CONFIG = dossier_config()
+DOSSIER_ETAT = dossier_etat_defaut()
 
 DEFAUTS: Dict[str, str] = {
     # Export OTLP/HTTP (encodage JSON). Valeurs fictives à remplacer.
@@ -43,11 +70,13 @@ DEFAUTS: Dict[str, str] = {
     "SESSION_RETRO_HMAC_KEY_FILE": str(DOSSIER_CONFIG / "hmac.key"),
     "SESSION_RETRO_DEV_ID_SOURCE": "git-email",
     "SESSION_RETRO_NOMS_AUTORISES_FILE": str(DOSSIER_CONFIG / "noms-autorises.txt"),
-    # Copilot CLI.
+    # Copilot CLI (harness WSL par défaut, modèle Copilot Fusion High).
     "SESSION_RETRO_COPILOT_BIN": "copilot",
     "SESSION_RETRO_COPILOT_HOME": "",
+    "SESSION_RETRO_EXTRA_PATH": "",
+    "SESSION_RETRO_WSL_DISTRO": "",
     "SESSION_RETRO_MODEL": "fusion",
-    "SESSION_RETRO_FUSION_TIER": "standard",
+    "SESSION_RETRO_FUSION_TIER": "high",
     "SESSION_RETRO_LLM_TIMEOUT_S": "600",
     # Plafonds.
     "SESSION_RETRO_MAX_SESSIONS": "20",
@@ -56,14 +85,27 @@ DEFAUTS: Dict[str, str] = {
     "SESSION_RETRO_LOOKBACK_DAYS": "14",
     "SESSION_RETRO_IDLE_HOURS": "24",
     "SESSION_RETRO_MAX_TENTATIVES_ANALYSE": "3",
-    # Contenu envoyé au modèle local : 1 = résumé + courts extraits nettoyés,
-    # 0 = résumé déterministe seulement (aucun texte de la session).
-    "SESSION_RETRO_EXCERPTS": "1",
+    # Le résumé est transmis au service de modèles de Copilot. Extraits sur consentement uniquement.
+    "SESSION_RETRO_EXCERPTS": "0",
     # File locale d'export hors ligne.
     "SESSION_RETRO_QUEUE_MAX_FILES": "500",
     "SESSION_RETRO_QUEUE_MAX_DAYS": "30",
     "SESSION_RETRO_STATE_DIR": str(DOSSIER_ETAT),
 }
+
+
+def defauts_actuels() -> Dict[str, str]:
+    """Valeurs par défaut évaluées avec XDG_CONFIG_HOME / XDG_STATE_HOME courants."""
+    cfg_dir = dossier_config()
+    etat_dir = dossier_etat_defaut()
+    valeurs = dict(DEFAUTS)
+    valeurs.update({
+        "SESSION_RETRO_OTLP_HEADERS_FILE": str(cfg_dir / "otlp-headers"),
+        "SESSION_RETRO_HMAC_KEY_FILE": str(cfg_dir / "hmac.key"),
+        "SESSION_RETRO_NOMS_AUTORISES_FILE": str(cfg_dir / "noms-autorises.txt"),
+        "SESSION_RETRO_STATE_DIR": str(etat_dir),
+    })
+    return valeurs
 
 
 def lire_fichier_env(chemin: Path) -> Dict[str, str]:
@@ -74,7 +116,11 @@ def lire_fichier_env(chemin: Path) -> Dict[str, str]:
     valeurs: Dict[str, str] = {}
     if not chemin.is_file():
         return valeurs
-    for ligne in chemin.read_text(encoding="utf-8").splitlines():
+    try:
+        texte = chemin.read_text(encoding="utf-8-sig")
+    except (OSError, UnicodeDecodeError) as exc:
+        raise ErreurConfig(f"fichier de configuration illisible : {chemin}") from exc
+    for ligne in texte.splitlines():
         ligne = ligne.strip()
         if not ligne or ligne.startswith("#") or "=" not in ligne:
             continue
@@ -99,10 +145,29 @@ def verifier_permissions(chemin: Path) -> Optional[str]:
     return None
 
 
+def hote_otlp(url: str) -> str:
+    """Valide la destination, sans jamais inclure l'URL dans les diagnostics."""
+    if any(ord(c) <= 32 or ord(c) >= 127 or c in "\\?#" for c in url):
+        raise ValueError("URL OTLP invalide")
+    try:
+        adresse = urlsplit(url)
+        hote, port = adresse.hostname, adresse.port
+    except ValueError:
+        raise ValueError("URL OTLP invalide") from None
+    if (not hote or adresse.username is not None or adresse.password is not None
+            or "@" in adresse.netloc or "%" in adresse.netloc or port == 0):
+        raise ValueError("URL OTLP invalide")
+    local = re.fullmatch(r"(?:127\.0\.0\.1|\[::1\])(?::[0-9]+)?", adresse.netloc)
+    if adresse.scheme != "https" and not (adresse.scheme == "http" and local):
+        raise ValueError("HTTPS requis hors boucle locale (127.0.0.1 ou [::1])")
+    return adresse.netloc
+
+
 @dataclass
 class Config:
     valeurs: Dict[str, str]
     avertissements: List[str] = field(default_factory=list)
+    dossier_configuration: Optional[Path] = None
 
     def texte(self, cle: str) -> str:
         return self.valeurs.get(cle, DEFAUTS.get(cle, ""))
@@ -122,33 +187,41 @@ class Config:
 
     @property
     def extraits(self) -> bool:
-        return self.texte("SESSION_RETRO_EXCERPTS").strip() not in ("0", "false", "non", "")
+        # « 1 » était la valeur par défaut en 1.0, pas un consentement à l'envoi.
+        return self.texte("SESSION_RETRO_EXCERPTS").strip() == "copilot"
+
+    @property
+    def modele(self) -> str:
+        return normaliser_modele(self.texte("SESSION_RETRO_MODEL"))
+
+    @property
+    def niveau_fusion(self) -> str:
+        return self.texte("SESSION_RETRO_FUSION_TIER").strip().lower()
 
     def endpoint_logs(self) -> str:
         base = self.texte("SESSION_RETRO_OTLP_ENDPOINT").rstrip("/")
         return base if base.endswith("/v1/logs") else base + "/v1/logs"
 
     def entetes_otlp(self) -> Dict[str, str]:
-        """En-têtes HTTP de l'export : fichier d'en-têtes, sinon OTEL_EXPORTER_OTLP_HEADERS."""
-        brut = ""
+        """Uniquement le fichier dédié : ne jamais réutiliser les en-têtes OTEL du poste."""
         fichier = self.chemin("SESSION_RETRO_OTLP_HEADERS_FILE")
-        if fichier.is_file():
-            alerte = verifier_permissions(fichier)
-            if alerte:
-                self.avertissements.append(alerte)
-            brut = ",".join(
-                ligne.strip()
-                for ligne in fichier.read_text(encoding="utf-8").splitlines()
-                if ligne.strip() and not ligne.strip().startswith("#")
-            )
-        elif os.environ.get("OTEL_EXPORTER_OTLP_HEADERS"):
-            brut = os.environ["OTEL_EXPORTER_OTLP_HEADERS"]
+        if not fichier.exists():
+            return {}
+        if not fichier.is_file() or verifier_permissions(fichier):
+            raise ValueError("fichier d'en-têtes OTLP non privé")
+        reserves = {"host", "content-length", "content-type", "content-encoding", "transfer-encoding",
+                    "user-agent", "proxy-authorization", "connection"}
         entetes: Dict[str, str] = {}
-        for paire in brut.split(","):
-            if "=" in paire:
-                nom, valeur = paire.split("=", 1)
-                if nom.strip():
-                    entetes[nom.strip()] = valeur.strip()
+        for ligne in fichier.read_text(encoding="utf-8-sig").splitlines():
+            if not ligne.strip() or ligne.lstrip().startswith("#"):
+                continue
+            nom, _, valeur = ligne.partition("=")
+            nom, valeur = nom.strip(), valeur.strip()
+            if (not re.fullmatch(r"[A-Za-z0-9-]+", nom) or nom.lower() in reserves
+                    or not re.fullmatch(r"[ -~]+", valeur)):
+                raise ValueError("en-tête OTLP invalide ou réservé")
+            reserves.add(nom.lower())
+            entetes[nom] = valeur
         return entetes
 
     def noms_autorises(self) -> List[str]:
@@ -156,7 +229,11 @@ class Config:
         noms: List[str] = []
         for chemin in (DOSSIER_SKILL / "config" / "noms-autorises.txt", self.chemin("SESSION_RETRO_NOMS_AUTORISES_FILE")):
             if chemin.is_file():
-                for ligne in chemin.read_text(encoding="utf-8").splitlines():
+                try:
+                    lignes = chemin.read_text(encoding="utf-8-sig").splitlines()
+                except (OSError, UnicodeDecodeError) as exc:
+                    raise ErreurConfig(f"liste de noms autorisés illisible : {chemin}") from exc
+                for ligne in lignes:
                     ligne = ligne.split("#", 1)[0].strip().lower()
                     if ligne:
                         noms.append(ligne)
@@ -164,21 +241,57 @@ class Config:
 
 
 def charger(fichier: Optional[Path] = None) -> Config:
-    fichier = fichier or Path(os.environ.get("SESSION_RETRO_CONFIG", DOSSIER_CONFIG / "config.env"))
-    valeurs = dict(DEFAUTS)
-    valeurs.update(lire_fichier_env(Path(fichier)))
+    cfg_dir = dossier_config()
+    env_cfg = os.environ.get("SESSION_RETRO_CONFIG", "").strip()
+    chemin_fichier = (
+        Path(fichier) if fichier is not None else (
+            Path(os.path.expanduser(env_cfg)) if env_cfg else cfg_dir / "config.env"
+        )
+    )
+    valeurs = defauts_actuels()
+    valeurs.update(lire_fichier_env(chemin_fichier))
     for cle in DEFAUTS:
         if cle in os.environ:
             valeurs[cle] = os.environ[cle]
-    config = Config(valeurs)
-    if "example.invalid" in config.texte("SESSION_RETRO_OTLP_ENDPOINT"):
+    valeurs["SESSION_RETRO_MODEL"] = normaliser_modele(valeurs["SESSION_RETRO_MODEL"])
+    valeurs["SESSION_RETRO_FUSION_TIER"] = valeurs["SESSION_RETRO_FUSION_TIER"].strip().lower()
+    config = Config(valeurs, dossier_configuration=chemin_fichier.parent)
+    if config.extraits:
+        config.avertissements.append("extraits activés : le résumé destiné à Copilot peut contenir du texte de session.")
+    elif config.texte("SESSION_RETRO_EXCERPTS").strip() != "0":
         config.avertissements.append(
-            "SESSION_RETRO_OTLP_ENDPOINT est encore la valeur fictive : l'export ira dans la file locale."
+            "SESSION_RETRO_EXCERPTS ignoré : extraits désactivés. Utilisez 0 ou, avec accord explicite, copilot."
         )
+    if config.texte("SESSION_RETRO_OTLP_COMPRESSION").strip().lower() not in ("none", "gzip"):
+        config.avertissements.append(
+            "SESSION_RETRO_OTLP_COMPRESSION inconnu : envoi sans compression (valeurs reconnues : none, gzip)."
+        )
+    if (config.modele == "fusion"
+            and config.niveau_fusion
+            and config.niveau_fusion not in ("standard", "high", "max")):
+        config.avertissements.append(
+            "SESSION_RETRO_FUSION_TIER inhabituel pour fusion (valeurs attendues : standard, high, max)."
+        )
+    for cle_entier in (
+        "SESSION_RETRO_OTLP_TIMEOUT_S", "SESSION_RETRO_OTLP_TENTATIVES", "SESSION_RETRO_LLM_TIMEOUT_S",
+        "SESSION_RETRO_MAX_SESSIONS", "SESSION_RETRO_MAX_TOKENS_RUN", "SESSION_RETRO_MAX_TOKENS_SESSION",
+        "SESSION_RETRO_LOOKBACK_DAYS", "SESSION_RETRO_IDLE_HOURS", "SESSION_RETRO_MAX_TENTATIVES_ANALYSE",
+        "SESSION_RETRO_QUEUE_MAX_FILES", "SESSION_RETRO_QUEUE_MAX_DAYS",
+    ):
+        try:
+            int(config.texte(cle_entier))
+        except ValueError:
+            config.avertissements.append(
+                f"{cle_entier} non numérique : valeur par défaut utilisée ({DEFAUTS[cle_entier]})."
+            )
+    if est_endpoint_fictif(config.texte("SESSION_RETRO_OTLP_ENDPOINT")):
+        config.avertissements.append(AVERTISSEMENT_ENDPOINT_FICTIF)
     return config
 
 
-def avertir(config: Config) -> None:
+def avertir(config: Config, *, ignorer_endpoint_fictif: bool = False) -> None:
     for message in config.avertissements:
+        if ignorer_endpoint_fictif and message == AVERTISSEMENT_ENDPOINT_FICTIF:
+            continue
         print(f"avertissement : {message}", file=sys.stderr)
     config.avertissements.clear()

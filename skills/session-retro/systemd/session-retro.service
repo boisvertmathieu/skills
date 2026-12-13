@@ -5,7 +5,7 @@ Documentation=file://@DOSSIER_SKILL@/README.md
 
 [Service]
 Type=oneshot
-ExecStart=/bin/bash @RUN_SH@
+ExecStart=/bin/bash "@RUN_SH@"
 Nice=10
 IOSchedulingClass=idle
 TimeoutStartSec=2h

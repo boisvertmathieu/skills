@@ -3,10 +3,13 @@ from __future__ import annotations
 
 import gzip
 import json
+import os
 import unittest
+from unittest import mock
 
 from aide import CollecteurOtlp, port_ferme
 
+import config
 import otlp
 from validate import charger_schema
 
@@ -54,10 +57,44 @@ class TestFormat(unittest.TestCase):
         attendu["confiance"] = 1.0
         self.assertEqual(reconstruit, attendu)
 
+    def test_ressource_sans_doublon_ni_champ_cache(self):
+        for attribut in ({"key": "service.name", "value": {"stringValue": "prive"}},
+                         {"key": "service.name", "value": {"stringValue": "session-retro"}, "extra": "prive"}):
+            charge = otlp.charge_logs([], "session-retro", "1.0.0")
+            attributs = charge["resourceLogs"][0]["resource"]["attributes"]
+            if "extra" in attribut:
+                attributs[0] = attribut
+            else:
+                attributs.insert(0, attribut)
+            self.assertTrue(otlp.verifier_charge(charge, charger_schema()))
+
+    def test_sha_historique_non_exporte(self):
+        ancien = finding()
+        ancien["cible"]["sha256"] = "b" * 64
+        charge = otlp.charge_logs([ancien], "session-retro", "1.0.0")
+        self.assertNotIn("sha256", json.dumps(charge))
+        self.assertNotIn("b" * 64, json.dumps(charge))
+
     def test_service_name_controle(self):
         schema = charger_schema()
         charge = otlp.charge_logs([], "nom avec espaces", "1.0.0")
         self.assertTrue(otlp.verifier_charge(charge, schema))
+
+    def test_double_non_fini_et_limites_file_invalides(self):
+        import tempfile
+        from pathlib import Path
+
+        charge = otlp.charge_logs([finding()], "session-retro", "1.1.0")
+        for attribut in charge["resourceLogs"][0]["scopeLogs"][0]["logRecords"][0]["attributes"]:
+            if attribut["key"] == "session_retro.confiance":
+                attribut["value"]["doubleValue"] = float("nan")
+        self.assertTrue(otlp.verifier_charge(charge, charger_schema()))
+        with tempfile.TemporaryDirectory() as temp:
+            file = otlp.File(Path(temp) / "file")
+            with self.assertRaises(ValueError):
+                file.limiter(0)
+            with self.assertRaises(ValueError):
+                file.purger_expires(0)
 
 
 class TestEnvoi(unittest.TestCase):
@@ -78,6 +115,60 @@ class TestEnvoi(unittest.TestCase):
         entetes = self.collecteur.requetes[0]["entetes"]
         self.assertEqual(entetes["Content-Type"], "application/json")
         self.assertEqual(entetes["Authorization"], "Bearer x")
+
+    def test_destinations_refusees_avant_toute_requete(self):
+        with mock.patch("urllib.request.build_opener") as client:
+            for url in ("http://collecteur.test", "http://127.0.0.1.exemple", "http://[::1]autre",
+                        "https://alice:passe@collecteur.test", "https://:passe@collecteur.test",
+                        "https://collecteur.test/?cle=passe",
+                        "https://collecteur.test/#secret", "https://hote:99999", "file:///tmp/logs"):
+                resultat = otlp.envoyer(url, b"{}", {})
+                self.assertFalse(resultat.succes, url)
+                self.assertTrue(resultat.reprendre, url)
+                self.assertNotIn(url, resultat.message)
+            client.assert_not_called()
+        self.assertEqual(config.hote_otlp("http://[::1]:4318"), "[::1]:4318")
+        self.assertEqual(config.hote_otlp("https://collecteur.test:4318/v1/logs"), "collecteur.test:4318")
+
+    def test_redirection_non_suivie_et_aucun_proxy_sur_la_boucle_locale(self):
+        autre = CollecteurOtlp()
+        try:
+            self.collecteur.redirection = autre.url + "/autre"
+            self.collecteur.codes = [302]
+            with mock.patch.dict(os.environ, {"http_proxy": autre.url, "no_proxy": "", "NO_PROXY": ""}):
+                resultat = self.envoyer()
+            self.assertFalse(resultat.succes)
+            self.assertTrue(resultat.reprendre)
+            self.assertEqual(len(self.collecteur.requetes), 1)
+            self.assertFalse(autre.requetes)
+        finally:
+            autre.fermer()
+
+    def test_reponse_illisible_ne_confirme_pas_les_findings(self):
+        self.collecteur.reponse = b"texte confidentiel"
+        resultat = self.envoyer()
+        self.assertFalse(resultat.succes)
+        self.assertNotIn("confidentiel", resultat.message)
+
+    def test_seul_un_acquittement_otlp_json_confirme_la_reception(self):
+        for code, corps in ((202, b"{}"), (204, b""), (200, b""), (200, b"{}" + b" " * 65535),
+                            (200, b'{"error":"ingestion failed"}'), (200, b'{"status":"ok"}'),
+                            (200, b'{"partialSuccess":{},"error":"failed"}'),
+                            (200, b'{"partialSuccess":{"error":"failed"}}'),
+                            (200, b'{"partialSuccess":{"errorMessage":false}}'),
+                            (200, b'{"partialSuccess":{"rejectedLogRecords":true}}'),
+                            (200, b'{"partialSuccess":{"rejectedLogRecords":"1"},"partialSuccess":{}}')):
+            self.collecteur.codes = [code]
+            self.collecteur.reponse = corps
+            resultat = self.envoyer()
+            self.assertFalse(resultat.succes)
+            self.assertFalse(resultat.reprendre)
+
+    def test_acquittements_avec_ou_sans_avertissement(self):
+        for corps in (b'{}', b'{"partialSuccess":{}}',
+                      b'{"partialSuccess":{"rejectedLogRecords":"0","errorMessage":"attention"}}'):
+            self.collecteur.reponse = corps
+            self.assertTrue(self.envoyer().succes)
 
     def test_reprises_sur_503_et_429(self):
         self.collecteur.codes = [503, 429]
@@ -116,6 +207,43 @@ class TestEnvoi(unittest.TestCase):
         requete = self.collecteur.requetes[0]
         self.assertEqual(requete["entetes"]["Content-Encoding"], "gzip")
         self.assertEqual(json.loads(gzip.decompress(requete["corps"])), {"resourceLogs": []})
+        self.envoyer(compression="GZIP")
+        self.assertEqual(self.collecteur.requetes[1]["entetes"]["Content-Encoding"], "gzip")
+
+    def test_retry_after_unique_sans_attente_finale_ni_crash_unicode(self):
+        import io
+        import urllib.error
+        from email.message import Message
+
+        def err_http(code, retry_after):
+            h = Message()
+            h["Retry-After"] = retry_after
+            return urllib.error.HTTPError("http://127.0.0.1/v1/logs", code, "err", h, io.BytesIO(b""))
+
+        with mock.patch("urllib.request.build_opener") as op:
+            op.return_value.open.side_effect = [err_http(429, "5"), err_http(429, "²"), err_http(429, "20")]
+            resultat = otlp.envoyer("http://127.0.0.1:4318/v1/logs", b"{}", {}, tentatives=3, attente=self.attentes.append)
+        self.assertFalse(resultat.succes)
+        self.assertTrue(resultat.reprendre)
+        # 5 s pour le premier Retry-After, puis 2.0 s exponentiel (pas de crash sur ², pas d'attente après le dernier essai).
+        self.assertEqual(self.attentes, [5.0, 2.0])
+
+    def test_ca_expanduser_et_compression_inconnue_signalee(self):
+        import ssl
+
+        with mock.patch("ssl.create_default_context") as ctx_mock, mock.patch("urllib.request.build_opener") as op:
+            ctx = mock.MagicMock()
+            ctx_mock.return_value = ctx
+            op.return_value.open.side_effect = OSError("reseau")
+            otlp.envoyer("https://collecteur.test/v1/logs", b"{}", {}, fichier_ca="~/ca-prive.pem", tentatives=1)
+            ca_passe = ctx_mock.call_args.kwargs["cafile"]
+            self.assertFalse(ca_passe.startswith("~"))
+            self.assertTrue(ca_passe.endswith("ca-prive.pem"))
+            if hasattr(ssl, "TLSVersion"):
+                self.assertEqual(ctx.minimum_version, ssl.TLSVersion.TLSv1_2)
+        with mock.patch.dict(os.environ, {"SESSION_RETRO_OTLP_COMPRESSION": "zstd"}):
+            cfg = config.charger()
+            self.assertTrue(any("SESSION_RETRO_OTLP_COMPRESSION" in a for a in cfg.avertissements))
 
 
 if __name__ == "__main__":

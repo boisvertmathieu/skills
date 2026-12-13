@@ -19,7 +19,7 @@ Aucun échantillon réel n'a été observé : tout ce qui suit est **À VALIDER*
 | `session-state/<id>/events.jsonl` | ligne par ligne ; les lignes illisibles sont comptées et ignorées ; les événements `ephemeral` ou `checkpoint` sont ignorés |
 | `session-store.db` | en lecture seule (`mode=ro`) : `sessions.id`, `created_at` et `updated_at` seulement, jamais les colonnes de texte |
 | `mcp-config.json` | noms des serveurs MCP, pour les désactiver pendant l'analyse |
-| `agents/<nom>.agent.md`, `<cwd>/.github/agents/<nom>.agent.md` | empreinte SHA-256 et origine d'un agent personnalisé |
+| `agents/<nom>.agent.md`, `<cwd>/…/.github/agents/<nom>.agent.md` (ou `.claude/agents/`) | vérification d'existence en remontant jusqu'à `.git` pour estimer l'origine, sans lecture du contenu |
 
 Fichiers non lus : `workspace.yaml`, `plan.md`, `session.db`, `checkpoints/`, `files/`, et les colonnes de texte de `session-store.db`.
 
@@ -37,18 +37,18 @@ Fichiers non lus : `workspace.yaml`, `plan.md`, `session.db`, `checkpoints/`, `f
 |---|---|---|
 | `session.start` | `startTime`, `selectedModel`, `context.cwd` | `debut` |
 | `session.shutdown` | `shutdownType` (`routine` / `error`) | `fin` |
-| `user.message` | `content`, `isAutopilotContinuation` | `message_utilisateur` |
-| `assistant.message` | `content` | `message_assistant` |
-| `skill.invoked` | `name`, `source`, `trigger`, `pluginName`, `content` (SHA-256), sinon `path` | `skill` |
-| `subagent.started` | `agentName`, `toolCallId` | `agent_debut` |
-| `subagent.completed` / `subagent.failed` | `agentName`, `toolCallId`, `durationMs`, `totalTokens`, `totalToolCalls`, `cancelled`, `error` | `agent_fin` |
-| `subagent.selected` / `subagent.deselected` | `agentName` | `agent_selection` / `agent_deselection` |
-| `tool.execution_start` | `toolCallId`, `toolName` | nom de l'outil, retenu pour la fin d'exécution |
-| `tool.execution_complete` | `toolCallId`, `success`, `error.message` | `outil` |
-| `permission.completed` | `result.kind` (`approved*` / `denied*`) | `permission` |
-| `abort` | — | `interruption` |
-| `session.error` | `message` | `erreur` |
-| `assistant.usage` | `inputTokens`, `outputTokens` | `usage` |
+| `user.message` | `content` (chaîne ou blocs texte) si extraits activés, `isAutopilotContinuation` | `message_utilisateur` |
+| `assistant.message` | `content` (chaîne ou blocs texte, et `toolRequests` pour filtrer les tours sans texte) ; texte conservé uniquement si extraits activés | `message_assistant` |
+| `skill.invoked` | `name` (ou `skillName`), `source`, `trigger`, `pluginName` ; le script ne suit pas `path` et n'extrait pas `content` | `skill` |
+| `subagent.started` | `agentName` (ou `agentType`, `name`), `toolCallId` (ou `agentId`/`subagentRunId`), `agentId`/`subagentRunId` d'instance | `agent_debut` |
+| `subagent.completed` / `subagent.failed` | `agentName` (ou `agentType`, `name`), `toolCallId` (ou `agentId`/`subagentRunId`), `durationMs`, `totalTokens` (ou `usage` / `promptTokens`+`completionTokens` / `prompt_tokens`+`completion_tokens`), `totalToolCalls`, `cancelled`, `error` (chaîne ou objet `{message, code}`) | `agent_fin` |
+| `subagent.selected` / `subagent.deselected` | `agentName` (ou `agentType`, `name`) | `agent_selection` / `agent_deselection` |
+| `tool.execution_start` | `toolCallId`, `toolName`, `agentId`/`subagentRunId` ou `parentToolCallId` | `outil` à l'instant du lancement ; résultat indéterminé jusqu'à la fin |
+| `tool.execution_complete` / `tool.execution_end` | `toolCallId`, `toolName`, `success` (ou `isError` / `result.isError` / `status`, ou `false` si `error` non vide, sinon indéterminé), `error` (`message`/`code` ou chaîne ; sinon `result.content` / `result.detailedContent` uniquement si `success` vaut `false`), `agentId`/`subagentRunId` ou `parentToolCallId` | complète l'appel en place, y compris l'agent et le nom si absents ; crée un `outil` si le lancement manque |
+| `permission.completed` | `result.kind` / `result.decision` / `result` chaîne / `kind` / `decision` (`approved*`/`allow*` vs `denied*`/`deny*`/`reject*`) | `permission` |
+| `abort` | `reason` | `interruption` ; seule la valeur `user_initiated` produit le signal `interruptions_utilisateur` (à confirmer) |
+| `session.error` | `message` (ou `error`, repli `errorType`) | `erreur` |
+| `assistant.usage` | `inputTokens`/`outputTokens`, `input_tokens`/`output_tokens`, `promptTokens`/`completionTokens`, `prompt_tokens`/`completion_tokens`, `totalTokens`/`total_tokens`, ou objet `usage` imbriqué | `usage` |
 | `session.compaction_complete` | — | `compaction` |
 
 Correspondances d'énumérations :
@@ -57,17 +57,18 @@ Correspondances d'énumérations :
 
 ## Heuristiques à confirmer
 
-- **Instance de sous-agent.** Les événements d'un sous-agent portent `agentId`. Si `agentId` est égal au `toolCallId` de `subagent.started`, l'association est directe. Sinon, une instance inconnue est rattachée au dernier sous-agent ouvert qui n'a pas encore d'instance.
-- **Fenêtre d'un skill.** Elle va de `skill.invoked` au message humain suivant, inclus : ce message sert de réaction.
-- **Session terminée.** Le dernier fait est un `session.shutdown`, ou la session est inactive depuis `SESSION_RETRO_IDLE_HOURS`. Une session reprise après analyse n'est pas réanalysée.
+- **Instance de sous-agent.** L'égalité `agentId` / `toolCallId` est prioritaire. Sinon, le script ne déduit une association que s'il reste un seul appel ouvert sans instance connue. Les faits ambigus sont comptés dans `faits_sans_agent_identifie`, pas imputés à un agent arbitraire. Erreurs et interruptions restent dans le contexte qui les a produites. Une fin manquante, une annulation et un échec explicite sont distingués.
+- **Fenêtre d'un skill.** De `skill.invoked` au premier des événements suivants : skill suivant dans le même contexte, changement ou fin de cet agent, prochain message humain (inclus), fin du journal. L'agent et son skill peuvent partager des événements : ne pas sommer leurs compteurs pour reconstituer la session. Une réaction après plusieurs fins de sous-agents n'est pas affectée à chacun.
+- **Indices.** Les alias `o1`, `o2`… indiquent le même nom d'outil, pas forcément la même commande. Une reprise réussie désigne un succès après un échec du même outil, dans la même invocation et sans autre appel intermédiaire. Les rangs de lancement et de fin dans le journal évitent de compter comme reprise un appel lancé avant que l'échec soit connu. Les indices de cause sont des correspondances lexicales sur les erreurs ; leur absence n'exclut pas la cause. Aucun de ces indices n'est exporté en OTLP.
+- **Session terminée.** Le dernier événement durable doit être un `session.shutdown`, ou la session doit être inactive depuis `SESSION_RETRO_IDLE_HOURS`. Une nouvelle activité, même non traduite en fait, invalide la fermeture précédente. La fermeture clôt les fenêtres d'attribution. Une session reprise après analyse n'est pas réanalysée automatiquement.
 - **Tokens d'analyse.** Ils sont lus dans le fichier `--usage-output-file` : totaux de premier niveau s'ils existent, sinon la plus grande somme parmi les ventilations (par modèle, par agent). À défaut, le budget repose sur une estimation (3,5 caractères par token).
 - **Noms intégrés.** Agents `explore`, `task`, `general-purpose`, `code-review` et `rubber-duck` ; skills `customize-cloud-agent`, `discover-resources`, `github-pr-media` et `pr-stack`.
 
 ## Options de l'appel d'analyse
 
-`copilot -p <prompt> --silent --no-color --stream off --session-id <uuid> -C <dossier vide> --no-custom-instructions --no-ask-user --disable-builtin-mcps --disallow-temp-dir --sync-session=off --usage-output-file <fichier> --model fusion --fusion-tier standard --disable-mcp-server <nom>… --excluded-tools=<outil>… --deny-tool=shell --deny-tool=write --deny-tool=read --deny-tool=url --deny-tool=memory`
+`copilot -p <prompt> --silent --no-color --stream off --session-id <uuid> -C <dossier vide> --no-custom-instructions --no-ask-user --disable-builtin-mcps --disallow-temp-dir --sync-session=off --usage-output-file <fichier> --model fusion --fusion-tier high --disable-mcp-server <nom>… --excluded-tools=<outil>… --deny-tool=shell --deny-tool=write --deny-tool=read --deny-tool=url --deny-tool=memory`
 
-À confirmer : `--fusion-tier` (présente dans le code, absente de l'aide), la forme répétée `--excluded-tools=<outil>`, l'absence d'outil effective en mode `-p`, et la lecture du prompt passé en argument (limite de 128 Kio par argument sous Linux ; le script refuse au-delà de 120 000 octets).
+À confirmer : `--fusion-tier` (présente dans le code, absente de l'aide ; `llm.py` bascule automatiquement sur `--effort` si `--fusion-tier` est refusé au parsing CLI), la forme répétée `--excluded-tools=<outil>`, l'absence d'outil effective en mode `-p`, et la lecture du prompt passé en argument (limite de 128 Kio par argument sous Linux ; le script refuse au-delà de 120 000 octets).
 
 ## Valider sur un poste
 
@@ -100,4 +101,4 @@ EOF
 ```
 
 5. `sqlite3 ~/.copilot/session-store.db .schema` : vérifiez la table `sessions`.
-6. `python3 scripts/session_retro.py --dry-run --max-sessions 1` : vérifiez que l'appel au modèle réussit et que la charge affichée est plausible.
+6. `SESSION_RETRO_EXCERPTS=0 python3 scripts/session_retro.py --dry-run --max-sessions 1` : vérifiez que l'appel au modèle réussit et que la charge affichée est plausible. Cette simulation appelle Copilot mais n'envoie pas de logs OTLP.

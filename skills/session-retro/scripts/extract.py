@@ -1,11 +1,4 @@
-"""Extracteur déterministe : d'une session normalisée (modele.SessionLue) aux cibles.
-
-Une cible est un agent ou un skill utilisé dans la session. Pour chacune,
-l'extracteur calcule des compteurs (ce sont eux qui sortent du poste) et une
-courte chronologie qui sert uniquement d'entrée au modèle local.
-
-Même entrée, même sortie : aucun appel réseau, aucune horloge, aucun hasard.
-"""
+"""Extraction déterministe : compteurs exportables et indices réservés au modèle."""
 from __future__ import annotations
 
 import json
@@ -23,32 +16,148 @@ COMPTEURS = (
 )
 LONGUEUR_EXTRAIT = 240
 CHRONOLOGIE_MAX = 40
+CIBLES_PAR_LOT = 10  # le schéma permet 20 constats par réponse
 CARACTERES_PAR_TOKEN = 3.5
 
-# --- Nettoyage des extraits (défense en profondeur : ils ne quittent jamais le poste
-# --- autrement que vers le modèle local, et jamais vers l'export OTLP).
+# Indices fermés, déduits localement des erreurs. Jamais d'argument ou de message brut.
+_INDICES_ERREUR = (
+    ("commande_introuvable", re.compile(
+        r"command not found|commande introuvable|is not recognized as [^\r\n]{0,80}command|no such executable|"
+        r"executable file not found|not found in \$?PATH|"
+        r"(?:^|[\r\n])\s*(?:/[^\s:]+/)?(?:ba|da|a|z)?sh:(?:\s*\d+:)?\s*[^:\r\n]{1,120}:\s*not found\b|"
+        r"\bexit(?:ed with)? (?:code|status)\s*[:=]?\s*127\b|code de sortie\s*[:=]?\s*127\b",
+        re.I,
+    )),
+    ("acces_refuse", re.compile(
+        r"permission denied|access denied|accès refusé|operation not permitted|read-only file system|"
+        r"\bEACCES\b|\bEPERM\b|\bEROFS\b",
+        re.I,
+    )),
+    ("dependance_manquante", re.compile(
+        r"no module named|cannot find (?:module|package)|module not found|\bERR_MODULE_NOT_FOUND\b|"
+        r"modulenotfounderror|import ?error|package [^\r\n]{1,120}? not found|"
+        r"could not find a version that satisfies|no matching distribution found|missing (?:dependency|dependencies|package)",
+        re.I,
+    )),
+    ("fichier_absent", re.compile(
+        r"no such file or directory|aucun fichier ou dossier|cannot find the (?:path|file) specified|"
+        r"file not found|filenotfounderror|path does not exist|\bENOENT\b",
+        re.I,
+    )),
+    ("delai_depasse", re.compile(r"timed? out|timeout|délai dépassé|deadline exceeded|\bETIMEDOUT\b|\bETIME\b", re.I)),
+    ("option_invalide", re.compile(
+        r"unknown (?:option|flag)|unrecognized (?:option|arguments?|flags?)|unexpected (?:argument|flag|option)|"
+        r"invalid (?:option|argument|flag)|option inconnue|flag provided but not defined|no such option",
+        re.I,
+    )),
+    ("erreur_syntaxe", re.compile(
+        r"syntax ?error|indentationerror|taberror|invalid syntax|parse error|jsondecodeerror|"
+        r"invalid json|unexpected (?:token|end of json input|eof)|erreur de syntaxe",
+        re.I,
+    )),
+    ("authentification_requise", re.compile(
+        r"unauthori[sz]ed|unauthenticated|authentication (?:failed|required)|not logged in|"
+        r"invalid token|expired token|token expired|"
+        r"bad credentials|invalid credentials|login required|\b(?:gh|copilot)\s+auth\s+login\b|\bcopilot\s+login\b|"
+        r"\b401\s+unauthorized\b|\b403\s+forbidden\b|"
+        r"(?:HTTP(?:/[0-9.]+)?|status(?:\s+code)?)\s*[:=]?\s*(?:401|403)\b",
+        re.I,
+    )),
+    ("erreur_reseau", re.compile(
+        r"connection (?:refused|reset)|\bECONNREFUSED\b|\bECONNRESET\b|\bECONNABORTED\b|"
+        r"\bEHOSTUNREACH\b|\bENETUNREACH\b|\bEAI_AGAIN\b|socket hang up|"
+        r"could not resolve|name or service not known|temporary failure in name resolution|getaddrinfo|"
+        r"\bENOTFOUND\b|certificate verify failed|unable to get local issuer certificate|"
+        r"self[- ]signed certificate|network is unreachable",
+        re.I,
+    )),
+)
+
+# Défense en profondeur pour les extraits facultatifs ; ce n'est pas une anonymisation.
 _REMPLACEMENTS: List[Tuple["re.Pattern[str]", str]] = [
-    (re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----.*?-----END [A-Z ]*PRIVATE KEY-----", re.S), "[cle_privee]"),
+    (re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY[A-Z0-9 ]*-----.*?(?:-----END [A-Z0-9 ]*PRIVATE KEY[A-Z0-9 ]*-----|\Z)", re.S), "[cle_privee]"),
     (re.compile(r"\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})"), "[secret]"),
+    (re.compile(r"\b(?:[sr]k_(?:live|test)|whsec)_[A-Za-z0-9_-]{10,}"), "[secret]"),
     (re.compile(r"\bsk-[A-Za-z0-9_-]{16,}"), "[secret]"),
-    (re.compile(r"\bAKIA[0-9A-Z]{16}\b"), "[secret]"),
+    (re.compile(r"\b(?:glpat|pypi)-[A-Za-z0-9_-]{16,}"), "[secret]"),
+    (re.compile(r"\b(?:npm|hf)_[A-Za-z0-9_-]{16,}"), "[secret]"),
+    (re.compile(r"\bAIza[0-9A-Za-z_-]{35}\b"), "[secret]"),
+    (re.compile(r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b"), "[secret]"),
     (re.compile(r"\bxox[abposr]-[A-Za-z0-9-]{10,}"), "[secret]"),
     (re.compile(r"\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}"), "[jeton]"),
-    (re.compile(r"(?i)\bbearer\s+[A-Za-z0-9._~+/=-]{8,}"), "Bearer [secret]"),
+    (re.compile(r'''(?i)("(?:proxy-)?authorization\s*:\s*)[^"\r\n]+'''), r"\1[secret]"),
+    (re.compile(r'''(?i)('(?:proxy-)?authorization\s*:\s*)[^'\r\n]+'''), r"\1[secret]"),
+    (re.compile(r'''(?i)\b((?:proxy-)?authorization["']\s*:\s*)(?:"[^"\r\n]*"|'[^'\r\n]*')'''), r"\1[secret]"),
+    (re.compile(r'''(?i)(?<![A-Za-z0-9_"'-])((?:proxy-)?authorization\s*:\s*)(?!\[secret\](?:["']|\s|$))[^\r\n]+'''), r"\1[secret]"),
     (
-        re.compile(r"(?i)\b(password|passwd|pwd|secret|token|api[_-]?key|authorization|mot[_ ]de[_ ]passe)(\"?\s*[:=]\s*)\S+"),
+        re.compile(
+            r'''(?i)\b((?:proxy-)?authorization\s*=\s*)'''
+            r'''(?:(?:bearer|basic|token|digest|api[_-]?key|negotiate|ntlm)\s+)?(?:"[^"]*"|'[^']*'|[^\s"']+)'''
+        ),
+        r"\1[secret]",
+    ),
+    (re.compile(r'''(?i)("(?:set-)?cookie\s*:\s*)[^"\r\n]+'''), r"\1[secret]"),
+    (re.compile(r'''(?i)('(?:set-)?cookie\s*:\s*)[^'\r\n]+'''), r"\1[secret]"),
+    (re.compile(r'''(?i)\b((?:set-)?cookie["']\s*:\s*)(?:"[^"\r\n]*"|'[^'\r\n]*')'''), r"\1[secret]"),
+    (re.compile(r'''(?i)(?<![A-Za-z0-9_"'-])((?:set-)?cookie\s*:\s*)(?!\[secret\](?:["']|\s|$))[^\r\n]+'''), r"\1[secret]"),
+    (re.compile(r"(?i)\b(bearer|basic)\s+[A-Za-z0-9._~+/=-]{8,}"), r"\1 [secret]"),
+    (
+        re.compile(
+            r'''(?i)((?:^|[\s(])--(?:[a-z0-9_-]{1,64}[_-])?(?:(?:api|access|account|private|secret|auth|signing|ssh|encryption|'''
+            r'''master|session|jwt|hmac|subscription)[_-]?key|client[_-]?secret|password|passwd|pwd|secret|token|cookie)\s+)'''
+            r'''(?:"[^"]*"|'[^']*'|[^\s"']+)'''
+        ),
+        r"\1[secret]",
+    ),
+    (
+        re.compile(
+            r'''(?i)((?:^|[\s(])(?:-u|--user)(?:\s+|=))'''
+            r'''(?:"[^"\r\n:]+:[^"\r\n]*"|'[^'\r\n:]+:[^'\r\n]*'|[^\s"':]+:[^\s"']*)'''
+        ),
+        r"\1[secret]",
+    ),
+    (
+        re.compile(
+            r'''(?i)(\bcurl\b[^\r\n]{0,200}?\s-u)'''
+            r'''(?:"[^"\r\n:]+:[^"\r\n]*"|'[^'\r\n:]+:[^'\r\n]*'|[^\s"':]+:[^\s"']*)'''
+        ),
+        r"\1[secret]",
+    ),
+    (
+        re.compile(
+            r'''(?i)(\bcurl\b[^\r\n]{0,200}?\s-b\s+)'''
+            r'''(?:"[^"]*"|'[^']*'|[^\s"']+)'''
+        ),
+        r"\1[secret]",
+    ),
+    (
+        re.compile(
+            r'''(?i)([?&#](?:sig|signature|x-amz-signature|x-amz-security-token|x-goog-signature|'''
+            r'''(?:api|access|auth|client|secret)[_-]?(?:key|token|secret)|token|key|password|secret)=)[^&\s"'<>)]+'''
+        ),
+        r"\1[secret]",
+    ),
+    (
+        re.compile(
+            r'''(?i)(?<![A-Za-z0-9_-])((?:[A-Za-z0-9_-]{0,64}[_-])?(?:(?:api|access|account|private|secret|auth|signing|ssh|encryption|'''
+            r'''master|session|jwt|hmac|subscription)[_-]?key|client[_-]?secret|password|passwd|pwd|secret|token|'''
+            r'''x-api-key|cookie|mot[_ ]de[_ ]passe))'''
+            r'''(["']?\s*[:=]\s*)(?!\[(?:secret|jeton|cle_privee)\](?:$|[\s"'(),;:\]}&]))'''
+            r'''(?:(?:bearer|basic|token|api[_-]?key)\s+)?(?:"[^"]*"|'[^']*'|[^\s"']+)'''
+        ),
         r"\1\2[secret]",
     ),
-    (re.compile(r"\b([A-Za-z][A-Za-z0-9+.-]*://)[^/\s:@]+:[^/\s@]+@"), r"\1[identifiants]@"),
+    (re.compile(r"\b([A-Za-z][A-Za-z0-9+.-]*://)[^/\s?#]+@"), r"\1[identifiants]@"),
     (re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}"), "[courriel]"),
-    (re.compile(r"\b[A-Za-z0-9+/_=-]{40,}\b"), "[valeur_longue]"),
-    (re.compile(r"(?:/home|/Users)/[^/\s]+"), "~"),
-    (re.compile(r"(?i)\b[A-Z]:\\Users\\[^\\\s]+"), "~"),
+    (re.compile(r'''(?i)(?:\\|/){2}wsl(?:\.localhost|\$)(?:\\|/)[^\\/\s"'(),;:\[\]{}<>`]+(?:\\|/)(?:home|mnt(?:\\|/)[a-z](?:\\|/)Users)(?:\\|/)[^\\/\s"'(),;:\[\]{}<>`]+'''), "~"),
+    (re.compile(r'''(?i)/mnt/[a-z]/Users/[^/\s"'(),;:\[\]{}<>`]+'''), "~"),
+    (re.compile(r'''(?i)\b[A-Z]:(?:\\|/)Users(?:\\|/)[^\\/\s"'(),;:\[\]{}<>`]+'''), "~"),
+    (re.compile(r'''(?:/home|/Users)/[^/\s"'(),;:\[\]{}<>`]+'''), "~"),
+    (re.compile(r"(?<![A-Za-z0-9+/_=-])[A-Za-z0-9+/_=-]{40,}(?![A-Za-z0-9+/_=-])"), "[valeur_longue]"),
 ]
 
 
 def nettoyer(texte: str, longueur: int = LONGUEUR_EXTRAIT) -> str:
-    """Retire les secrets évidents, les courriels et les noms d'utilisateur des chemins, puis tronque."""
     for motif, remplacement in _REMPLACEMENTS:
         texte = motif.sub(remplacement, texte)
     texte = " ".join(texte.split())
@@ -59,6 +168,10 @@ def estimer_tokens(texte: str) -> int:
     return int(math.ceil(len(texte) / CARACTERES_PAR_TOKEN))
 
 
+def json_compact(digest: Dict[str, Any]) -> str:
+    return json.dumps(digest, ensure_ascii=False, separators=(",", ":"))
+
+
 @dataclass
 class Cible:
     ref: str
@@ -66,9 +179,19 @@ class Cible:
     nom: str
     origine: str
     declenchement: str
-    sha256: Optional[str]
     compteurs: Dict[str, int] = field(default_factory=lambda: {c: 0 for c in COMPTEURS})
+    signaux: Dict[str, int] = field(default_factory=dict)
     chronologie: List[Dict[str, Any]] = field(default_factory=list)
+
+    def digest(self, extraits: bool, maximum: int) -> Dict[str, Any]:
+        # Ni le nom de la cible ni celui des outils ne sont nécessaires au classement.
+        chronologie = _borner(self.chronologie, maximum)
+        if not extraits:
+            chronologie = [{k: v for k, v in e.items() if k != "extrait"} for e in chronologie]
+        return {
+            "ref": self.ref, "type": self.type, "origine": self.origine, "declenchement": self.declenchement,
+            "compteurs": dict(self.compteurs), "signaux": dict(self.signaux), "chronologie": chronologie,
+        }
 
 
 @dataclass
@@ -78,23 +201,8 @@ class Extraction:
     cibles: List[Cible]
     resume_session: Dict[str, Any]
 
-    def digest(self, extraits: bool = True) -> Dict[str, Any]:
-        """Entrée du modèle local. Les extraits sont retirés si `extraits` est faux."""
-        cibles = []
-        for cible in self.cibles:
-            chronologie = [
-                {k: v for k, v in entree.items() if extraits or k != "extrait"} for entree in cible.chronologie
-            ]
-            cibles.append({
-                "ref": cible.ref,
-                "type": cible.type,
-                "nom": cible.nom,
-                "origine": cible.origine,
-                "declenchement": cible.declenchement,
-                "compteurs": dict(cible.compteurs),
-                "chronologie": chronologie,
-            })
-        return {"session": dict(self.resume_session), "cibles": cibles}
+    def digest(self, extraits: bool = False) -> Dict[str, Any]:
+        return {"session": dict(self.resume_session), "cibles": [c.digest(extraits, CHRONOLOGIE_MAX) for c in self.cibles]}
 
 
 def _humain(fait: Fait) -> bool:
@@ -107,229 +215,351 @@ def _secondes(a: Optional[datetime], b: Optional[datetime]) -> int:
     return max(0, int((b - a).total_seconds()))
 
 
+@dataclass
 class _Occurrence:
-    """Une utilisation d'une cible : fenêtre [debut, fin] d'indices de faits."""
-
-    def __init__(self, type_: str, nom: str, origine: str, declenchement: str, sha256: Optional[str],
-                 debut: int, fin: int, contexte: Any, appel: Optional[str] = None):
-        self.type, self.nom, self.origine = type_, nom, origine
-        self.declenchement, self.sha256 = declenchement, sha256
-        self.debut, self.fin, self.contexte, self.appel = debut, fin, contexte, appel
-        self.fait_fin: Optional[Fait] = None
+    cible: Cible
+    debut: Fait
+    fin: Fait
+    faits: List[Fait] = field(default_factory=list)
+    bilan_agent: Optional[Fait] = None
+    reaction: Optional[Fait] = None
 
 
-def _associer_instances(faits: List[Fait]) -> Dict[str, str]:
-    """Associe chaque identifiant d'instance de sous-agent (Fait.agent) à un appel (toolCallId).
-
-    Si l'identifiant d'instance est égal à l'appel, l'association est directe.
-    Sinon (À VALIDER), une instance inconnue est rattachée au dernier appel ouvert
-    qui n'a pas encore d'instance.
-    """
-    ouverts: List[str] = []
-    association: Dict[str, str] = {}
-    appels_associes: set = set()
-    for fait in faits:
-        if fait.genre == "agent_debut" and fait.get("appel"):
-            ouverts.append(fait.get("appel"))
-        if fait.agent and fait.agent not in association:
-            if fait.agent in ouverts:
-                association[fait.agent] = fait.agent
-                appels_associes.add(fait.agent)
-            else:
-                libres = [a for a in ouverts if a not in appels_associes]
-                if libres:
-                    association[fait.agent] = libres[-1]
-                    appels_associes.add(libres[-1])
-        if fait.genre == "agent_fin" and fait.get("appel") in ouverts:
-            ouverts.remove(fait.get("appel"))
-    return association
-
-
-def _occurrences(session: SessionLue, instances: Dict[str, str]) -> List[_Occurrence]:
-    faits = session.faits
-    dernier = len(faits) - 1
+def _occurrences(session: SessionLue) -> Tuple[List[_Occurrence], int]:
+    """Distribue chaque fait à l'agent et au skill actifs dans son contexte, en une passe."""
     occurrences: List[_Occurrence] = []
+    groupes: Dict[Tuple[str, str], Cible] = {}
+    agents: Dict[str, _Occurrence] = {}
+    skills: Dict[str, _Occurrence] = {}
+    instances: Dict[str, str] = {}  # agentId -> toolCallId, y compris après la fin de l'appel
+    libres: set = set()
+    ambigus: set = set()
+    non_attribues = 0
+    termines: List[_Occurrence] = []
 
-    def prochain_humain(depuis: int) -> int:
-        for j in range(depuis + 1, len(faits)):
-            if _humain(faits[j]):
-                return j
-        return dernier
+    def ouvrir(fait: Fait, type_: str, origine: str, declenchement: str) -> _Occurrence:
+        cle = (type_, fait.get("nom"))
+        if cle not in groupes:
+            groupes[cle] = Cible(f"c{len(groupes) + 1}", type_, cle[1], origine, declenchement)
+        cible = groupes[cle]
+        if cible.declenchement != declenchement:
+            cible.declenchement = "inconnu"
+        if cible.origine == "inconnue" and origine != "inconnue":
+            cible.origine = origine
+        elif origine != "inconnue" and cible.origine != origine:
+            cible.origine = "inconnue"
+        occ = _Occurrence(cible, fait, session.faits[-1])
+        occurrences.append(occ)
+        return occ
 
-    for i, fait in enumerate(faits):
-        if fait.genre == "skill":
-            contexte = instances.get(fait.agent, fait.agent) if fait.agent else None
-            occurrences.append(_Occurrence(
-                "skill", fait.get("nom"), fait.get("origine", "inconnue"), fait.get("declenchement", "inconnu"),
-                fait.get("sha256"), i, prochain_humain(i), contexte,
-            ))
-        elif fait.genre == "agent_debut" and fait.get("nom"):
+    def fermer_skill(contexte: str, fin: Fait) -> None:
+        if contexte in skills:
+            skills.pop(contexte).fin = fin
+
+    for fait in session.faits:
+        if fait.genre == "fin":
+            # Une reprise ne doit pas hériter des cibles ni des réactions en attente.
+            for occ in agents.values():
+                occ.fin = fait
+            for occ in skills.values():
+                occ.fin = fait
+            agents.clear()
+            skills.clear()
+            instances.clear()
+            libres.clear()
+            ambigus.clear()
+            termines.clear()
+            continue
+        if fait.genre in ("agent_selection", "agent_deselection"):
+            fermer_skill("", fait)
+            termines.clear()
+            if "" in agents:
+                agents.pop("").fin = fait
+            if fait.genre == "agent_selection" and fait.get("nom"):
+                origine = session.agents_connus.get(fait.get("nom"), "inconnue")
+                agents[""] = ouvrir(fait, "agent", origine, "utilisateur")
+            continue
+        if fait.genre == "agent_debut" and fait.get("nom"):
+            origine = session.agents_connus.get(fait.get("nom"), "inconnue")
+            occ = ouvrir(fait, "agent", origine, "agent")
             appel = fait.get("appel")
-            fin = next(
-                (j for j in range(i + 1, len(faits)) if faits[j].genre == "agent_fin" and faits[j].get("appel") == appel),
-                dernier,
-            )
-            origine, sha = session.agents_connus.get(fait.get("nom"), ("inconnue", None))
-            occurrence = _Occurrence("agent", fait.get("nom"), origine, "agent", sha, i, fin, appel, appel)
-            occurrence.fait_fin = faits[fin] if faits[fin].genre == "agent_fin" else None
-            occurrences.append(occurrence)
-        elif fait.genre == "agent_selection" and fait.get("nom"):
-            fin = next(
-                (j - 1 for j in range(i + 1, len(faits)) if faits[j].genre in ("agent_selection", "agent_deselection")),
-                dernier,
-            )
-            origine, sha = session.agents_connus.get(fait.get("nom"), ("inconnue", None))
-            occurrences.append(_Occurrence("agent", fait.get("nom"), origine, "utilisateur", sha, i, fin, None))
-    return occurrences
+            instance = fait.get("instance")
+            if appel:
+                agents[appel] = occ
+                # Réserver aussi l'identifiant direct, même si son premier fait arrive en retard.
+                instances[appel] = appel
+                if instance and instance != appel:
+                    instances[instance] = appel
+                else:
+                    libres.add(appel)
+            continue
+        if fait.genre == "agent_fin":
+            appel = fait.get("appel")
+            instance = fait.get("instance")
+            cle_agent = None
+            if appel and appel in agents:
+                cle_agent = appel
+            elif appel and instances.get(appel) in agents:
+                cle_agent = instances[appel]
+            elif instance and instances.get(instance) in agents:
+                cle_agent = instances[instance]
+            elif len(libres) == 1:
+                ident = instance or appel
+                if not ident or (ident not in instances and ident not in ambigus):
+                    seul = next(iter(libres))
+                    nom_fin = fait.get("nom")
+                    if not nom_fin or agents[seul].cible.nom == nom_fin:
+                        cle_agent = seul
+                        if ident:
+                            instances[ident] = cle_agent
+            if cle_agent is not None:
+                fermer_skill(cle_agent, fait)
+                occ = agents.pop(cle_agent)
+                occ.fin = occ.bilan_agent = fait
+                termines.append(occ)
+                libres.discard(cle_agent)
+            continue
+        if _humain(fait):
+            # Une réaction collective ne prouve rien sur un sous-agent en particulier.
+            if len(termines) == 1:
+                termines[0].reaction = fait
+            termines.clear()
+            if "" in skills:
+                occ = skills.pop("")
+                occ.fin = fait
+                occ.faits.append(fait)
+            if "" in agents:
+                agents[""].faits.append(fait)
+            continue
 
-
-def _dans_contexte(fait: Fait, occurrence: _Occurrence, instances: Dict[str, str]) -> bool:
-    contexte_fait = instances.get(fait.agent, fait.agent) if fait.agent else None
-    return contexte_fait == occurrence.contexte
-
-
-def _entree(fait: Fait, debut: Optional[datetime], evenement: str, extrait: Optional[str] = None,
-            **autres: Any) -> Dict[str, Any]:
-    entree: Dict[str, Any] = {"t": _secondes(debut, fait.horodatage), "e": evenement}
-    entree.update({k: v for k, v in autres.items() if v not in (None, "")})
-    if extrait:
-        entree["extrait"] = nettoyer(extrait)
-    return entree
-
-
-def _mesurer(session: SessionLue, occ: _Occurrence, instances: Dict[str, str]) -> Tuple[Dict[str, int], List[Dict[str, Any]]]:
-    faits = session.faits
-    compteurs = {c: 0 for c in COMPTEURS}
-    compteurs["invocations"] = 1
-    chronologie: List[Dict[str, Any]] = []
-    debut_fait = faits[occ.debut]
-    chronologie.append(_entree(debut_fait, session.debut, f"{occ.type}_debut"))
-    tokens_fenetre = 0
-    derniere_reponse: Optional[Fait] = None
-
-    for j in range(occ.debut + 1, occ.fin + 1):
-        fait = faits[j]
-        dans = _dans_contexte(fait, occ, instances)
-        if fait.genre == "outil" and dans:
-            compteurs["appels_outils"] += 1
-            if not fait.get("succes"):
-                compteurs["echecs_outils"] += 1
-                chronologie.append(_entree(fait, session.debut, "outil_echec", fait.get("texte"), outil=fait.get("nom")))
+        contexte = ""  # agent principal
+        if fait.agent:
+            if fait.agent in agents:
+                contexte = fait.agent
+                libres.discard(contexte)
+            elif instances.get(fait.agent) in agents:
+                contexte = instances[fait.agent]
+            elif len(libres) == 1 and fait.agent not in ambigus and fait.agent not in instances:
+                contexte = instances[fait.agent] = libres.pop()
             else:
-                chronologie.append(_entree(fait, session.debut, "outil_ok", outil=fait.get("nom")))
-        elif fait.genre == "permission" and dans and not fait.get("accordee"):
+                # Ne jamais choisir arbitrairement entre plusieurs agents parallèles.
+                ambigus.add(fait.agent)
+                non_attribues += 1
+                contexte = "?" + fait.agent
+        if fait.genre == "skill":
+            fermer_skill(contexte, fait)
+            if contexte == "":
+                termines.clear()
+            skills[contexte] = ouvrir(fait, "skill", fait.get("origine", "inconnue"), fait.get("declenchement", "inconnu"))
+        else:
+            if contexte in agents:
+                agents[contexte].faits.append(fait)
+            if contexte in skills:
+                skills[contexte].faits.append(fait)
+    return occurrences, non_attribues
+
+
+def _mesurer(occ: _Occurrence, debut: Optional[datetime], outils: Dict[str, str], extraits: bool) -> None:
+    cible = occ.cible
+    compteurs, signaux = cible.compteurs, cible.signaux
+
+    def signal(nom: str) -> None:
+        signaux[nom] = signaux.get(nom, 0) + 1
+
+    dernier_t = _secondes(debut, occ.debut.horodatage)
+
+    def noter(fait: Fait, genre: str, texte: bool = False, **details: Any) -> None:
+        nonlocal dernier_t
+        t = _secondes(debut, fait.horodatage) if fait.horodatage is not None else dernier_t
+        dernier_t = t
+        entree = {"t": t, "e": genre, **details}
+        if texte and fait.get("texte"):
+            if genre in ("erreur", "outil_echec", "agent_echec"):
+                for indice, motif in _INDICES_ERREUR:
+                    if motif.search(fait.get("texte")):
+                        entree["indice"] = indice
+                        signal(indice)
+                        break
+            if extraits:
+                entree["extrait"] = nettoyer(fait.get("texte"))
+        cible.chronologie.append(entree)
+
+    def est_reponse_texte(fait: Fait) -> bool:
+        if fait.genre != "message_assistant":
+            return False
+        if "a_texte" in fait.champs:
+            return bool(fait.get("a_texte"))
+        if "texte" in fait.champs and not (fait.get("texte") or "").strip():
+            return False
+        return True
+
+    compteurs["invocations"] += 1
+    noter(occ.debut, f"{cible.type}_debut")
+    appels = tokens = serie = 0
+    dernier_echec = None
+    fin_dernier_echec = 0
+    reponse = next((f for f in reversed(occ.faits) if est_reponse_texte(f)), None)
+    # Établir le lien avant de regrouper les invocations ou de tronquer la chronologie.
+    reponse_recue = False
+    for fait in occ.faits:
+        if fait.genre == "outil":
+            appels += 1
+            nom = fait.get("nom")
+            outil = outils.setdefault(nom, f"o{len(outils) + 1}") if nom else None
+            details = {"outil": outil} if outil else {}
+            if dernier_echec and fait.get("rang_debut", fin_dernier_echec) < fin_dernier_echec:
+                # Lancé avant de connaître le résultat précédent : ce n'est pas une reprise.
+                serie, dernier_echec = 0, None
+            if fait.get("succes") is False:
+                compteurs["echecs_outils"] += 1
+                serie = serie + 1 if outil and outil == dernier_echec else 1
+                dernier_echec = outil
+                fin_dernier_echec = fait.get("rang_fin", 0)
+                signaux["serie_echecs_max"] = max(serie, signaux.get("serie_echecs_max", 0))
+                noter(fait, "outil_echec", True, **details)
+            else:
+                if fait.get("succes") is True:
+                    if outil and outil == dernier_echec:
+                        signal("reprises_reussies")
+                    noter(fait, "outil_ok", **details)
+                else:
+                    signal("outils_indetermines")
+                    noter(fait, "outil_indetermine", **details)
+                serie, dernier_echec = 0, None
+        elif fait.genre == "permission" and not fait.get("accordee"):
             compteurs["refus_permission"] += 1
-            chronologie.append(_entree(fait, session.debut, "permission_refusee"))
+            noter(fait, "permission_refusee")
         elif fait.genre == "interruption":
             compteurs["interruptions"] += 1
-            chronologie.append(_entree(fait, session.debut, "interruption"))
+            if fait.get("utilisateur"):
+                signal("interruptions_utilisateur")
+            noter(fait, "interruption")
         elif fait.genre == "erreur":
             compteurs["erreurs"] += 1
-            chronologie.append(_entree(fait, session.debut, "erreur", fait.get("texte")))
-        elif fait.genre == "usage" and dans:
-            tokens_fenetre += int(fait.get("tokens") or 0)
-        elif fait.genre == "message_assistant" and dans:
-            derniere_reponse = fait
+            noter(fait, "erreur", True)
+        elif fait.genre == "usage":
+            tokens += fait.get("tokens") or 0
+        elif fait.genre == "message_assistant":
+            if est_reponse_texte(fait):
+                reponse_recue = True
+                if fait is reponse:
+                    signal("reponses_finales")
+                    noter(fait, "reponse_finale", True)
         elif _humain(fait):
             compteurs["messages_utilisateur"] += 1
-            chronologie.append(_entree(fait, session.debut, "message_utilisateur", fait.get("texte")))
+            noter(fait, "reaction_utilisateur" if reponse_recue else "message_utilisateur", True)
+            reponse_recue = False
 
-    if derniere_reponse is not None:
-        chronologie.append(_entree(derniere_reponse, session.debut, "reponse_finale", derniere_reponse.get("texte")))
-
-    fin = occ.fait_fin
-    if fin is not None:
-        compteurs["appels_outils"] = max(compteurs["appels_outils"], int(fin.get("appels_outils") or 0))
-        if not fin.get("succes"):
-            compteurs["erreurs"] += 1
+    duree = _secondes(occ.debut.horodatage, occ.fin.horodatage)
+    fin = occ.bilan_agent
+    if fin:
+        appels = max(appels, fin.get("appels_outils") or 0)
+        if fin.get("duree_ms") is not None:
+            duree = fin.get("duree_ms") // 1000
+        if fin.get("tokens") is not None:
+            tokens = fin.get("tokens")
         if fin.get("annule"):
             compteurs["interruptions"] += 1
-        chronologie.append(_entree(
-            fin, session.debut, "agent_echec" if not fin.get("succes") else "agent_fin",
-            fin.get("texte") if not fin.get("succes") else None,
-            annule=True if fin.get("annule") else None,
-        ))
-        # Réaction de l'utilisateur : premier message humain après la fin du sous-agent.
-        reaction = next((f for f in faits[occ.fin + 1:] if _humain(f)), None)
-        if reaction is not None:
-            compteurs["messages_utilisateur"] += 1
-            chronologie.append(_entree(reaction, session.debut, "reaction_utilisateur", reaction.get("texte")))
-
-    chronologie.sort(key=lambda entree: entree["t"])  # tri stable : l'ordre du journal départage
-    if fin is not None and fin.get("duree_ms") is not None:
-        compteurs["duree_s"] = int(fin.get("duree_ms")) // 1000
-    else:
-        compteurs["duree_s"] = _secondes(debut_fait.horodatage, faits[occ.fin].horodatage)
-    if fin is not None and fin.get("tokens") is not None:
-        compteurs["tokens"] = int(fin.get("tokens"))
-    else:
-        compteurs["tokens"] = tokens_fenetre
-    return compteurs, chronologie
+            signal("agents_annules")
+            noter(fin, "agent_annule")
+        elif fin.get("succes"):
+            signal("agents_termines")
+            noter(fin, "agent_fin")
+        else:
+            compteurs["erreurs"] += 1
+            signal("agents_echoues")
+            noter(fin, "agent_echec", True)
+    elif occ.debut.genre == "agent_debut":
+        signal("agents_sans_fin")
+    if occ.reaction:
+        compteurs["messages_utilisateur"] += 1
+        termine = fin and fin.get("succes") and not fin.get("annule")
+        noter(occ.reaction, "reaction_utilisateur" if termine else "message_utilisateur", True)
+    compteurs["appels_outils"] += appels
+    compteurs["tokens"] += tokens
+    compteurs["duree_s"] += duree
 
 
-def _borner(chronologie: List[Dict[str, Any]], maximum: int = CHRONOLOGIE_MAX) -> List[Dict[str, Any]]:
+def _borner(chronologie: List[Dict[str, Any]], maximum: int) -> List[Dict[str, Any]]:
+    """Préserve les indices rares, puis le contexte récent, même après plusieurs réductions."""
     if len(chronologie) <= maximum:
         return chronologie
-    tete = maximum // 3
-    queue = maximum - tete - 1
-    omis = len(chronologie) - tete - queue
-    return chronologie[:tete] + [{"e": "omis", "n": omis}] + chronologie[-queue:]
+    evenements = [e for e in chronologie if e["e"] != "omis"]
+    total = len(evenements) + sum(e["n"] for e in chronologie if e["e"] == "omis")
+    derniers: Dict[str, int] = {}
+    for i, e in enumerate(evenements):
+        genre = e["e"]
+        if genre in ("reaction_utilisateur", "message_utilisateur") and genre in derniers:
+            # Préférer l'événement portant un extrait s'il existe.
+            if e.get("extrait") or not evenements[derniers[genre]].get("extrait"):
+                derniers[genre] = i
+        else:
+            derniers[genre] = i
+    priorites = ("agent_echec", "permission_refusee", "outil_echec", "erreur", "agent_annule", "interruption",
+                 "reaction_utilisateur", "message_utilisateur", "agent_fin", "reponse_finale", "outil_ok")
+    indices = list(dict.fromkeys([derniers[e] for e in priorites if e in derniers] + [0]))
+    gardes = set(indices[:maximum - 1])
+    for i in reversed(range(len(evenements))):
+        if len(gardes) == maximum - 1:
+            break
+        gardes.add(i)
+    return [evenements[i] for i in sorted(gardes)] + [{"e": "omis", "n": total - len(gardes)}]
 
 
-def extraire(session: SessionLue) -> Extraction:
-    instances = _associer_instances(session.faits)
-    groupes: Dict[Tuple[str, str], Cible] = {}
-    for occ in _occurrences(session, instances):
-        cle = (occ.type, occ.nom)
-        if cle not in groupes:
-            groupes[cle] = Cible(
-                ref=f"c{len(groupes) + 1}", type=occ.type, nom=occ.nom, origine=occ.origine,
-                declenchement=occ.declenchement, sha256=occ.sha256,
-            )
-        cible = groupes[cle]
-        if cible.sha256 is None and occ.sha256:
-            cible.sha256 = occ.sha256
-        if cible.declenchement != occ.declenchement:
-            cible.declenchement = cible.declenchement if occ.declenchement == "inconnu" else occ.declenchement
-        compteurs, chronologie = _mesurer(session, occ, instances)
-        for cle_compteur, valeur in compteurs.items():
-            cible.compteurs[cle_compteur] += valeur
-        cible.chronologie.extend(chronologie)
+def extraire(session: SessionLue, extraits: bool = False) -> Extraction:
+    occurrences, non_attribues = _occurrences(session)
+    groupes: Dict[str, Cible] = {}
+    outils: Dict[str, str] = {}
+    for occ in occurrences:
+        groupes[occ.cible.ref] = occ.cible
+        _mesurer(occ, session.debut, outils, extraits)
     for cible in groupes.values():
-        cible.chronologie = _borner(cible.chronologie)
+        cible.chronologie.sort(key=lambda entree: entree["t"])
+        cible.chronologie = _borner(cible.chronologie, CHRONOLOGIE_MAX)
 
     faits = session.faits
-    fins = [f for f in faits if f.genre == "fin"]
+    fin = faits[-1] if session.terminee and faits and faits[-1].genre == "fin" else None
     resume = {
         "duree_min": _secondes(session.debut, session.derniere_activite) // 60,
         "messages_utilisateur": sum(1 for f in faits if _humain(f)),
-        "fin": "inconnue" if not fins else ("normale" if fins[-1].get("normale") else "erreur"),
+        "fin": "inconnue" if not fin else ("normale" if fin.get("normale") else "erreur"),
         "interruptions": sum(1 for f in faits if f.genre == "interruption"),
         "erreurs": sum(1 for f in faits if f.genre == "erreur"),
         "compactions": sum(1 for f in faits if f.genre == "compaction"),
         "lignes_illisibles": session.lignes_illisibles,
+        "faits_sans_agent_identifie": non_attribues,
     }
     return Extraction(session.identifiant, session.debut, list(groupes.values()), resume)
 
 
-def digest_borne(extraction: Extraction, extraits: bool, max_tokens: int) -> Tuple[Dict[str, Any], int]:
-    """Digest réduit jusqu'à tenir dans `max_tokens` (estimation). Retourne (digest, tokens estimés).
+class BudgetInsuffisant(ValueError):
+    pass
 
-    Réductions successives : chronologies plus courtes, puis sans extraits, puis
-    moins de cibles. Les compteurs ne sont jamais retirés.
-    """
-    def taille(d: Dict[str, Any]) -> int:
-        return estimer_tokens(json.dumps(d, ensure_ascii=False, separators=(",", ":")))
 
-    digest = extraction.digest(extraits)
-    for maximum in (CHRONOLOGIE_MAX, 20, 10, 4):
-        for cible in digest["cibles"]:
-            cible["chronologie"] = _borner(cible["chronologie"], maximum)
-        if taille(digest) <= max_tokens:
-            return digest, taille(digest)
-    digest = extraction.digest(False)
-    for cible in digest["cibles"]:
-        cible["chronologie"] = _borner(cible["chronologie"], 4)
-    while len(digest["cibles"]) > 1 and taille(digest) > max_tokens:
-        digest["cibles"].pop()
-    return digest, taille(digest)
+def digests_bornes(extraction: Extraction, extraits: bool, max_tokens: int,
+                   max_octets: int) -> List[Tuple[Dict[str, Any], int]]:
+    """Planifie tous les lots avant le premier appel. Aucune cible n'est supprimée."""
+    lots: List[Tuple[Dict[str, Any], int]] = []
+
+    def ajouter(cibles: List[Cible]) -> None:
+        variantes = [(extraits, n) for n in (CHRONOLOGIE_MAX, 20, 10, 4)]
+        if extraits:
+            variantes.append((False, 4))
+        for inclure, maximum in variantes:
+            digest = {"session": extraction.resume_session, "cibles": [c.digest(inclure, maximum) for c in cibles]}
+            texte = json_compact(digest)
+            taille = estimer_tokens(texte)
+            if taille <= max_tokens and len(texte.encode("utf-8")) <= max_octets:
+                lots.append((digest, taille))
+                return
+        if len(cibles) <= 1:
+            raise BudgetInsuffisant("budget de résumé insuffisant pour une cible")
+        milieu = len(cibles) // 2
+        ajouter(cibles[:milieu])
+        ajouter(cibles[milieu:])
+
+    if not extraction.cibles:
+        ajouter([])
+    for i in range(0, len(extraction.cibles), CIBLES_PAR_LOT):
+        ajouter(extraction.cibles[i:i + CIBLES_PAR_LOT])
+    return lots

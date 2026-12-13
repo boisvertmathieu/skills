@@ -2,12 +2,16 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from aide import FIXTURES, SESSION_A, SESSION_B, SESSION_C, CollecteurOtlp, TestAvecEnvironnement
 
+import config
+import llm
 import otlp
 from validate import charger_schema
 
@@ -152,6 +156,72 @@ class TestAntiFuite(TestAvecEnvironnement):
         self.assertTrue(otlp.verifier_charge(altere, self._schema()))
         self.assertTrue(log["attributes"])
 
+    def test_texte_et_noms_absents_du_resume_par_defaut(self):
+        self.assertFalse(config.Config({}).extraits)
+        self.assertFalse(config.Config({"SESSION_RETRO_EXCERPTS": "erreur"}).extraits)
+        exemple = config.lire_fichier_env(FIXTURES.parents[2] / "config" / "config.example.env")
+        self.assertFalse(config.Config(exemple).extraits)
+        with mock.patch.object(llm, "appeler_copilot", wraps=llm.appeler_copilot) as appel:
+            self.lancer("--dry-run", "--session", SESSION_A)
+        prompt = appel.call_args.args[0]
+        resume = prompt.split("## Résumé de la session à classer", 1)[1].split("```json\n")[1].split("\n```")[0]
+        for texte in INTERDITS + ["bash", "grep", "explore", "extrait"]:
+            self.assertNotIn(texte, resume)
+        self.assertIn("commande_introuvable", resume)
+
+    def test_ancien_defaut_ne_vaut_pas_consentement(self):
+        fichier = self.config / "config.env"
+        fichier.write_text("SESSION_RETRO_EXCERPTS=1\n", encoding="utf-8")
+        with mock.patch.dict(os.environ):
+            del os.environ["SESSION_RETRO_EXCERPTS"]
+            statut = self.lancer("--status")
+            self.assertIn("Extraits transmis à Copilot : non", statut["stdout"])
+            self.assertIn("extraits désactivés", statut["stderr"])
+            with mock.patch.object(llm, "appeler_copilot", wraps=llm.appeler_copilot) as appel:
+                self.lancer("--dry-run", "--session", SESSION_A)
+            self.assertNotIn("pytest-gen", appel.call_args.args[0])
+            fichier.write_text("SESSION_RETRO_EXCERPTS=copilot\n", encoding="utf-8")
+            self.assertTrue(config.charger().extraits)
+            for valeur in ("0", "1", "yes"):
+                os.environ["SESSION_RETRO_EXCERPTS"] = valeur
+                self.assertFalse(config.charger().extraits)
+
+    def test_extraits_autorises_vers_copilot_jamais_vers_otlp(self):
+        with mock.patch.dict(os.environ, {"SESSION_RETRO_EXCERPTS": "copilot"}):
+            self.assertIn("pytest-gen", self.lancer("--digest", SESSION_A)["stdout"])
+            _, brut = self.charge_simulee()
+        for texte in INTERDITS + ["commande_introuvable", "signaux", "chronologie", "sha256"]:
+            self.assertNotIn(texte, brut)
+
+    def test_identifiants_dans_url_masques_et_lot_conserve(self):
+        with self._endpoint("https://usager:passe-prive@collecteur.test"):
+            statut = self.lancer("--status")
+            resultat = self.lancer("--session", SESSION_A)
+        self.assertNotIn("passe-prive", str(statut) + str(resultat))
+        self.assertIn("invalide", statut["stdout"])
+        self.assertEqual(len(list((self.etat / "file").glob("*.json"))), 1)
+
+    def test_secrets_dedies_et_prives(self):
+        with mock.patch.dict(os.environ, {"OTEL_EXPORTER_OTLP_HEADERS": "Authorization=autre-application"}):
+            cfg = config.charger()
+            self.assertEqual(cfg.entetes_otlp(), {})
+            self.assertNotIn("OTEL_EXPORTER_OTLP_HEADERS", llm._environnement())
+            self.assertNotIn("SESSION_RETRO_OTLP_ENDPOINT", llm._environnement())
+        fichier = cfg.chemin("SESSION_RETRO_OTLP_HEADERS_FILE")
+        fichier.write_text("Authorization=Bearer abc,123=\n", encoding="utf-8")
+        fichier.chmod(0o644)
+        with self.assertRaises(ValueError):
+            cfg.entetes_otlp()
+        fichier.chmod(0o600)
+        self.assertEqual(cfg.entetes_otlp(), {"Authorization": "Bearer abc,123="})
+        for valeur in ("Host=autre", "Content-Type=texte", "Authorization=x\nauthorization=y", "invalide"):
+            fichier.write_text(valeur, encoding="utf-8")
+            with self.assertRaises(ValueError):
+                cfg.entetes_otlp()
+        cfg.chemin("SESSION_RETRO_HMAC_KEY_FILE").chmod(0o644)
+        self.assertEqual(self.lancer("--dry-run")["code"], 2)
+        self.assertFalse(self.appels_copilot())
+
     def test_envoi_reel_sans_fuite(self):
         collecteur = CollecteurOtlp()
         try:
@@ -170,6 +240,125 @@ class TestAntiFuite(TestAvecEnvironnement):
         finally:
             collecteur.fermer()
 
+    def test_rapport_local_jamais_otlp_et_sans_secret(self):
+        collecteur = CollecteurOtlp()
+        try:
+            with self._endpoint(collecteur.url), mock.patch.dict(os.environ, {"SESSION_RETRO_EXCERPTS": "copilot"}):
+                resultat = self.lancer("--rapport")
+            self.assertEqual(resultat["code"], 0, resultat["stderr"])
+            self.assertEqual(collecteur.requetes, [])
+            self.assertEqual(list((self.etat / "file").glob("*.json")), [])
+            self.assertEqual(self.etat_json()["sessions"], {})
+            self.assertIn("generateur-tests", resultat["stdout"])
+            self.assertIn("PREREQUIS_A_DOCUMENTER", resultat["stdout"])
+            self.assertIn("fusion high", resultat["stdout"])
+            for secret in ("ghp_", "AKIA", "sk-ABC", "hunter2", "Sup3rS3cret", "alice@example.com", "/home/alice", "pytest-gen"):
+                self.assertNotIn(secret, resultat["stdout"])
+            appels = self.appels_copilot()
+            self.assertTrue(appels)
+            self.assertIn("high", appels[0]["arguments"])
+        finally:
+            collecteur.fermer()
+
+    def test_diagnostic_copilot_ferme_sans_echo_stderr(self):
+        cas = [
+            (b"error: unknown option '--fusion-tier' secret=ghp_12345", b"", "option CLI"),
+            (b"", b"flag provided but not defined: --fusion-tier token=hunter2", "option CLI"),
+            (b"Not logged in: run copilot login (token=hunter2)", b"", "authentification"),
+            (b"429 Too Many Requests for alice@example.com", b"", "limite d'appels"),
+            (b"Error: unsupported model fusion for secret-org", b"", "modèle indisponible"),
+        ]
+        for err, out, attendu in cas:
+            indice = llm._diagnostic_copilot(err, out)
+            self.assertIn(attendu, indice)
+            for secret in ("ghp_", "hunter2", "alice@example.com", "secret-org"):
+                self.assertNotIn(secret, indice)
+        self.assertTrue(llm._option_fusion_inconnue(b"", b"unknown flag: --fusion-tier"))
+        self.assertTrue(llm._option_fusion_inconnue(b"flag provided but not defined: -fusion-tier", b""))
+        self.assertTrue(llm._option_fusion_inconnue(b"Unknown argument: fusion-tier", b""))
+        self.assertTrue(llm._option_fusion_inconnue(b"error: unrecognized arguments: --fusion-tier high", b""))
+
+    def test_delegation_wsl_filtre_variables(self):
+        import session_retro
+
+        with mock.patch.object(session_retro.subprocess, "run", side_effect=OSError):
+            env = session_retro._env_vers_wsl({
+                "PATH": "C:\\Windows",
+                "OTEL_EXPORTER_OTLP_HEADERS": "Authorization=secret",
+                "SESSION_RETRO_MODEL": "fusion",
+                "SESSION_RETRO_WSL_DISTRO": "Ubuntu",
+                "SESSION_RETRO_CONFIG": r"C:\Users\dev\config.env",
+                "SESSION_RETRO_COPILOT_HOME": "~/.copilot",
+                "WSLENV": "EXISTANT/u:OTEL_EXPORTER_OTLP_HEADERS:SESSION_RETRO_CONFIG/p:SESSION_RETRO_WSL_DISTRO",
+            })
+        entrees_wsl = env["WSLENV"].split(":")
+        self.assertIn("EXISTANT/u", entrees_wsl)
+        self.assertIn("SESSION_RETRO_MODEL", entrees_wsl)
+        self.assertIn("SESSION_RETRO_CONFIG", entrees_wsl)
+        self.assertNotIn("SESSION_RETRO_CONFIG/p", entrees_wsl)
+        self.assertNotIn("OTEL_EXPORTER_OTLP_HEADERS", env["WSLENV"])
+        self.assertNotIn("SESSION_RETRO_WSL_DISTRO", env["WSLENV"])
+        self.assertEqual(env["SESSION_RETRO_CONFIG"], "/mnt/c/Users/dev/config.env")
+        self.assertEqual(env["SESSION_RETRO_COPILOT_HOME"], "~/.copilot")
+        self.assertEqual(
+            session_retro._distro_depuis_unc(Path(r"\\wsl.localhost\Ubuntu-24.04\home\dev\session_retro.py")),
+            "Ubuntu-24.04",
+        )
+        self.assertEqual(
+            session_retro._chemin_windows_vers_wsl(Path(r"\\wsl.localhost\Ubuntu\home\dev\session_retro.py")),
+            "/home/dev/session_retro.py",
+        )
+        with mock.patch.object(session_retro.subprocess, "run", side_effect=OSError):
+            self.assertEqual(
+                session_retro._chemin_windows_vers_wsl(Path(r"C:\Users\dev\skills\session_retro.py")),
+                "/mnt/c/Users/dev/skills/session_retro.py",
+            )
+
+    def test_delegation_wsl_utilise_exec_sans_shell(self):
+        import session_retro
+
+        appels = []
+
+        def faux_run(cmd, **kwargs):
+            appels.append(cmd)
+            res = mock.MagicMock()
+            res.returncode = 0
+            res.stdout = "/mnt/c/Users/dev/my$dir/session_retro.py\n" if "wslpath" in cmd else ""
+            return res
+
+        with mock.patch.object(session_retro.subprocess, "run", side_effect=faux_run):
+            code = session_retro._deleguer_wsl(
+                ["--digest", "$(echo pwned)"],
+                script=Path(r"C:\Users\dev\my$dir\session_retro.py"),
+                distro="Ubuntu",
+            )
+        self.assertEqual(code, 0)
+        self.assertEqual(len(appels), 2)
+        for cmd in appels:
+            self.assertIn("--exec", cmd)
+            self.assertNotIn("--", cmd)
+        self.assertEqual(appels[0], ["wsl.exe", "-d", "Ubuntu", "--exec", "wslpath", "-a", r"C:\Users\dev\my$dir\session_retro.py"])
+        self.assertEqual(
+            appels[1],
+            ["wsl.exe", "-d", "Ubuntu", "--exec", "python3", "-X", "utf8",
+             "/mnt/c/Users/dev/my$dir/session_retro.py", "--digest", "$(echo pwned)"],
+        )
+
+    def test_bom_utf8_config_entetes_noms_cle(self):
+        from pseudo import lire_cle
+
+        (self.config / "config.env").write_text("\ufeffSESSION_RETRO_SERVICE_NAME=mon-service\n", encoding="utf-8")
+        (self.config / "otlp-headers").write_text("\ufeffAuthorization=Bearer jeton\n", encoding="utf-8")
+        (self.config / "otlp-headers").chmod(0o600)
+        (self.config / "noms-autorises.txt").write_text("\ufeffmon-skill\n", encoding="utf-8")
+        (self.config / "hmac.key").write_text("\ufeff" + "a" * 64 + "\n", encoding="utf-8")
+        (self.config / "hmac.key").chmod(0o600)
+        cfg = config.charger()
+        self.assertEqual(cfg.texte("SESSION_RETRO_SERVICE_NAME"), "mon-service")
+        self.assertEqual(cfg.entetes_otlp(), {"Authorization": "Bearer jeton"})
+        self.assertIn("mon-skill", cfg.noms_autorises())
+        self.assertEqual(lire_cle(self.config / "hmac.key"), b"a" * 64)
+
     def _schema(self):
         import session_retro
 
@@ -179,9 +368,6 @@ class TestAntiFuite(TestAvecEnvironnement):
         return schema_avec_noms(SCHEMA, noms)
 
     def _endpoint(self, url):
-        from unittest import mock
-        import os
-
         return mock.patch.dict(os.environ, {"SESSION_RETRO_OTLP_ENDPOINT": url})
 
 

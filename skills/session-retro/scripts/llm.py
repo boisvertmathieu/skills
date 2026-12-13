@@ -1,4 +1,4 @@
-"""Classification par le modèle, en local, avec `copilot -p`.
+"""Classification par le service de modèles de Copilot via `copilot -p`.
 
 Le prompt est composé des consignes de classification de SKILL.md (section
 balisée) et du résumé déterministe d'une session. Le modèle ne reçoit aucun
@@ -7,8 +7,8 @@ $defs/sortie_modele. Toute autre réponse est rejetée.
 """
 from __future__ import annotations
 
-import json
 import os
+import re
 import shutil
 import subprocess
 import uuid
@@ -17,20 +17,25 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Set, Tuple
 
 import copilot_format
+from extract import json_compact
 from validate import charger_json_strict, valider
 
 DOSSIER_SKILL = Path(__file__).resolve().parent.parent
 BALISE_DEBUT = "<!-- debut-consignes-classification -->"
 BALISE_FIN = "<!-- fin-consignes-classification -->"
 TAILLE_ARGUMENT_MAX = 120_000  # sous la limite Linux de 128 Kio par argument
+TYPES_AVEC_EXTRAIT = ("resultat_incorrect", "consigne_ignoree", "declenchement_inapproprie")
 
 
 class ErreurAnalyse(Exception):
-    pass
+    def __init__(self, message: str, *, lance: bool = False, tokens: Optional[int] = None):
+        super().__init__(message)
+        self.lance = lance
+        self.tokens = tokens
 
 
 def consignes_classification(chemin: Path = DOSSIER_SKILL / "SKILL.md") -> str:
-    texte = chemin.read_text(encoding="utf-8")
+    texte = chemin.read_text(encoding="utf-8-sig")
     try:
         debut = texte.index(BALISE_DEBUT) + len(BALISE_DEBUT)
         fin = texte.index(BALISE_FIN)
@@ -40,7 +45,7 @@ def consignes_classification(chemin: Path = DOSSIER_SKILL / "SKILL.md") -> str:
 
 
 def construire_prompt(consignes: str, digest: Dict[str, Any]) -> str:
-    resume = json.dumps(digest, ensure_ascii=False, indent=1, sort_keys=True)
+    resume = json_compact(digest)
     return (
         f"{consignes}\n\n"
         "## Résumé de la session à classer\n\n"
@@ -51,18 +56,81 @@ def construire_prompt(consignes: str, digest: Dict[str, Any]) -> str:
     )
 
 
+def octets_disponibles(consignes: str) -> int:
+    return TAILLE_ARGUMENT_MAX - len(construire_prompt(consignes, {}).encode("utf-8")) + len("{}")
+
+
+def catalogue_suggestions(chemin: Path = DOSSIER_SKILL / "SKILL.md") -> Dict[str, str]:
+    """Table code -> description lue depuis les consignes de SKILL.md."""
+    try:
+        consignes = consignes_classification(chemin)
+    except (OSError, ErreurAnalyse):
+        return {}
+    return {
+        code: sens.strip()
+        for code, sens in re.findall(r"^\| `([A-Z_]+)` \| ([^|\n]+) \|", consignes, re.M)
+    }
+
+
+def constat_etaye(finding: Dict[str, Any], cible: Dict[str, Any]) -> bool:
+    """Écarte les contradictions vérifiables sans déduire le sens d'un message absent."""
+    compteurs = cible.get("compteurs", {})
+    signaux = cible.get("signaux", {})
+    type_ = finding["type"]
+    if "AUCUNE_ACTION" in finding["suggestions"] and len(finding["suggestions"]) != 1:
+        return False
+    if type_ == "blocage_permission":
+        return compteurs.get("refus_permission", 0) > 0
+    if type_ == "interruption_utilisateur":
+        return signaux.get("interruptions_utilisateur", 0) > 0
+    if type_ == "echec_execution":
+        return compteurs.get("echecs_outils", 0) + compteurs.get("erreurs", 0) > 0
+    if type_ == "bonne_delegation":
+        return cible["type"] == "agent" and signaux.get("agents_termines", 0) > 0
+    if type_ == "boucle_ou_repetition":
+        return signaux.get("serie_echecs_max", 0) >= 2 or compteurs.get("invocations", 0) >= 2
+    if type_ == "cout_excessif":
+        return compteurs.get("tokens", 0) > 0 or (compteurs.get("appels_outils", 0) >= 2 and compteurs.get("duree_s", 0) > 0)
+
+    avis = any(e["e"] in ("message_utilisateur", "reaction_utilisateur") and e.get("extrait")
+               for e in cible["chronologie"])
+    if type_ == "resultat_incorrect":
+        return any(e["e"] == "reaction_utilisateur" and e.get("extrait") for e in cible["chronologie"])
+    if type_ in TYPES_AVEC_EXTRAIT:
+        return avis
+    evenements = {e["e"] for e in cible["chronologie"]}
+    outils_reussis = (
+        compteurs.get("appels_outils", 0)
+        - compteurs.get("echecs_outils", 0)
+        - signaux.get("outils_indetermines", 0)
+    )
+    a_reponse = "reponse_finale" in evenements or signaux.get("reponses_finales", 0) > 0
+    issue = bool(signaux.get("agents_termines")) or (a_reponse and ("outil_ok" in evenements or outils_reussis > 0 or avis))
+    obstacles = ("echecs_outils", "erreurs", "interruptions", "refus_permission")
+    if type_ == "reussite_directe":
+        return (issue and not any(compteurs.get(k, 0) for k in obstacles)
+                and not signaux.get("agents_sans_fin") and not signaux.get("outils_indetermines"))
+    if type_ == "gain_efficacite":
+        return issue and compteurs.get("appels_outils", 0) >= 2 and compteurs.get("duree_s", 0) > 0
+    if type_ == "autre":
+        if finding["categorie"] == "bon_coup":
+            return issue
+        return avis or any(compteurs.get(k, 0) for k in obstacles)
+    return False
+
+
 def lire_reponse(texte: str, schema: Dict[str, Any], refs: Set[str]) -> Tuple[Optional[Dict[str, Any]], List[str]]:
     """Analyse stricte de la réponse du modèle. Retourne (sortie, erreurs)."""
-    brut = texte.strip()
+    brut = texte.lstrip("\ufeff").strip()
     if brut.startswith("```"):
         lignes = brut.splitlines()
-        if len(lignes) >= 2 and lignes[-1].strip() == "```":
+        if len(lignes) >= 2 and re.fullmatch(r"```(?:json)?", lignes[0].strip(), re.I) and lignes[-1].strip() == "```":
             brut = "\n".join(lignes[1:-1]).strip()
     if not (brut.startswith("{") and brut.endswith("}")):
         return None, ["la réponse n'est pas un objet JSON seul"]
     try:
         sortie = charger_json_strict(brut)
-    except ValueError:
+    except (ValueError, RecursionError):
         return None, ["JSON invalide"]
     erreurs = valider(sortie, schema, "sortie_modele")
     if erreurs:
@@ -86,11 +154,136 @@ class ResultatAnalyse:
     tokens: Optional[int] = None
 
 
-def _environnement() -> Dict[str, str]:
+def _environnement(extra_path: str = "") -> Dict[str, str]:
     """Environnement du processus d'analyse : sans OpenTelemetry, pour ne pas compter l'analyse elle-même."""
-    env = {k: v for k, v in os.environ.items() if not (k.startswith("OTEL_") or k.startswith("COPILOT_OTEL_"))}
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("OTEL_", "COPILOT_OTEL_", "SESSION_RETRO_"))}
     env["NO_COLOR"] = "1"
+    if extra_path:
+        morceaux = [os.path.expanduser(p.strip()) for p in extra_path.split(os.pathsep) if p.strip()]
+        if morceaux:
+            existant = env.get("PATH", "")
+            env["PATH"] = os.pathsep.join(morceaux + ([existant] if existant else []))
     return env
+
+
+def _cle_version_nvm(dossier: Path) -> Tuple[Tuple[int, ...], str]:
+    """Clé de tri numérique pour les versions Node sous ~/.nvm/versions/node/vX.Y.Z."""
+    nom = dossier.name
+    return (tuple(int(n) for n in re.findall(r"[0-9]+", nom)), nom)
+
+
+def _dossiers_utilisateur_copilot() -> List[Path]:
+    """Emplacements courants des binaires npm/Node/utilisateur sous WSL/Linux non interactif."""
+    maison = Path.home()
+    candidats = [
+        maison / ".local" / "bin",
+        maison / ".npm-global" / "bin",
+        maison / ".npm-packages" / "bin",
+        maison / ".npm" / "bin",
+        maison / "bin",
+        maison / ".volta" / "bin",
+        maison / ".bun" / "bin",
+        maison / ".local" / "share" / "pnpm",
+        maison / ".local" / "share" / "fnm" / "aliases" / "default" / "bin",
+        maison / ".local" / "share" / "mise" / "shims",
+        maison / ".asdf" / "shims",
+        Path("/home/linuxbrew/.linuxbrew/bin"),
+    ]
+    nvm = maison / ".nvm" / "versions" / "node"
+    try:
+        if nvm.is_dir():
+            versions = [p for p in nvm.iterdir() if (p / "bin").is_dir()]
+            versions.sort(key=_cle_version_nvm, reverse=True)
+            candidats.extend(p / "bin" for p in versions)
+    except OSError:
+        pass
+    return candidats
+
+
+def _resoudre_binaire(binaire: str, env: Dict[str, str]) -> Tuple[str, Dict[str, str]]:
+    """Résout un nom nu (ex. copilot) et node dans les dossiers utilisateur WSL si absents du PATH."""
+    resolu = os.path.expanduser(binaire)
+    ajouts: List[str] = []
+    dossiers = _dossiers_utilisateur_copilot()
+    if os.sep not in resolu and "/" not in resolu:
+        if not shutil.which(resolu, path=env.get("PATH", "")):
+            for dossier in dossiers:
+                candidat = dossier / resolu
+                try:
+                    if candidat.is_file() and os.access(candidat, os.X_OK):
+                        resolu = str(candidat)
+                        ajouts.append(str(dossier))
+                        break
+                except OSError:
+                    continue
+    else:
+        parent = Path(resolu).parent
+        try:
+            if parent.is_dir():
+                dossiers = [parent] + [d for d in dossiers if d != parent]
+        except OSError:
+            pass
+    chemin_actuel = os.pathsep.join(ajouts + ([env["PATH"]] if env.get("PATH") else []))
+    if not shutil.which("node", path=chemin_actuel):
+        for dossier in dossiers:
+            candidat = dossier / "node"
+            try:
+                if candidat.is_file() and os.access(candidat, os.X_OK):
+                    if str(dossier) not in ajouts:
+                        ajouts.append(str(dossier))
+                    break
+            except OSError:
+                continue
+    if ajouts:
+        env = dict(env)
+        existant = env.get("PATH", "")
+        env["PATH"] = os.pathsep.join(ajouts + ([existant] if existant else []))
+    return resolu, env
+
+
+_DIAGNOSTICS_COPILOT = (
+    (re.compile(
+        r"(?:unknown|unrecognized|invalid|no such)\s+(?:option|flag|arguments?)|"
+        r"unexpected\s+(?:argument|option|flag)|"
+        r"invalid\s+value|"
+        r"flag\s+provided\s+but\s+not\s+defined",
+        re.I,
+    ),
+     "option CLI non reconnue : vérifiez la version de Copilot CLI et SESSION_RETRO_MODEL / SESSION_RETRO_FUSION_TIER"),
+    (re.compile(r"not logged in|authenticate|unauthori[sz]ed|login required|copilot login|missing.{0,40}token|expired.{0,40}token", re.I),
+     "authentification Copilot requise : vérifiez votre session GitHub Copilot dans WSL (copilot login)"),
+    (re.compile(r"rate limit|too many requests|\b429\b|quota exceeded", re.I),
+     "limite d'appels Copilot atteinte"),
+    (re.compile(r"unknown model|invalid model|unsupported model|model [^\r\n]{1,80}? not (?:found|available)|fusion[^\r\n]{0,80}(?:unavailable|not enabled|unsupported)", re.I),
+     "modèle indisponible : vérifiez SESSION_RETRO_MODEL et SESSION_RETRO_FUSION_TIER"),
+)
+_MOTIF_OPTION_FUSION = re.compile(
+    r"(?:unknown|unrecognized|unsupported|invalid|no such)\s+(?:cli\s+)?(?:option|flag|arguments?)|"
+    r"unexpected\s+(?:argument|option|flag)|"
+    r"not\s+(?:recognized|supported)|"
+    r"flag\s+provided\s+but\s+not\s+defined",
+    re.I,
+)
+_MOTIF_NOM_FUSION_TIER = re.compile(r"(?:--?)?fusion-tier\b", re.I)
+
+
+def _texte_sortie_erreur(stderr_brut: bytes, stdout_brut: bytes = b"") -> str:
+    morceaux = [m.decode("utf-8", errors="replace")[:4000] for m in (stderr_brut, stdout_brut) if m]
+    return "\n".join(morceaux)
+
+
+def _diagnostic_copilot(stderr_brut: bytes, stdout_brut: bytes = b"") -> str:
+    """Indice fermé dérivé de stderr/stdout en cas d'échec, sans jamais recopier de texte brut."""
+    texte = _texte_sortie_erreur(stderr_brut, stdout_brut)
+    for motif, conseil in _DIAGNOSTICS_COPILOT:
+        if motif.search(texte):
+            return f" ({conseil})"
+    return ""
+
+
+def _option_fusion_inconnue(stderr_brut: bytes, stdout_brut: bytes = b"") -> bool:
+    texte = _texte_sortie_erreur(stderr_brut, stdout_brut)
+    return bool(_MOTIF_NOM_FUSION_TIER.search(texte) and _MOTIF_OPTION_FUSION.search(texte))
 
 
 def appeler_copilot(
@@ -103,6 +296,7 @@ def appeler_copilot(
     dossier_travail: Path,
     delai_s: int,
     identifiant: Optional[str] = None,
+    extra_path: str = "",
 ) -> Tuple[str, Optional[int], str]:
     """Lance `copilot -p` sans outil. Retourne (stdout, tokens mesurés, identifiant de la session d'analyse)."""
     if len(prompt.encode("utf-8")) > TAILLE_ARGUMENT_MAX:
@@ -111,39 +305,54 @@ def appeler_copilot(
     travail = dossier_travail / identifiant
     travail.mkdir(parents=True, exist_ok=True, mode=0o700)
     fichier_usage = dossier_travail / f"{identifiant}.usage.json"
-    arguments = copilot_format.arguments_analyse(racine, modele, niveau_fusion, identifiant, travail, fichier_usage)
+    env = {**_environnement(extra_path), "COPILOT_HOME": str(racine)}
+    commande, env = _resoudre_binaire(binaire, env)
+    modele_norm = copilot_format.normaliser_modele(modele)
+    niveau_norm = niveau_fusion.strip().lower()
+    options_fusion = ("--fusion-tier", "--effort") if (modele_norm == "fusion" and niveau_norm) else ("--fusion-tier",)
     try:
-        resultat = subprocess.run(
-            [binaire, "-p", prompt, *arguments],
-            stdin=subprocess.DEVNULL,
-            capture_output=True,
-            text=True,
-            timeout=delai_s,
-            env=_environnement(),
-            check=False,
-        )
+        for i, opt_fusion in enumerate(options_fusion):
+            arguments = copilot_format.arguments_analyse(
+                racine, modele_norm, niveau_norm, identifiant, travail, fichier_usage, option_fusion=opt_fusion,
+            )
+            resultat = subprocess.run(
+                [commande, "-p", prompt, *arguments],
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                timeout=delai_s,
+                env=env,
+                check=False,
+            )
+            tokens = copilot_format.tokens_usage(fichier_usage)
+            if resultat.returncode != 0:
+                if (i == 0 and len(options_fusion) > 1 and not tokens
+                        and _option_fusion_inconnue(resultat.stderr, resultat.stdout)):
+                    fichier_usage.unlink(missing_ok=True)
+                    continue
+                indice = _diagnostic_copilot(resultat.stderr, resultat.stdout)
+                raise ErreurAnalyse(
+                    f"copilot a terminé avec le code {resultat.returncode}{indice}", lance=True, tokens=tokens
+                )
+            try:
+                return resultat.stdout.decode("utf-8"), tokens, identifiant
+            except UnicodeDecodeError as exc:
+                raise ErreurAnalyse("réponse Copilot illisible", lance=True, tokens=tokens) from exc
+        raise ErreurAnalyse("échec de l'appel à Copilot", lance=True)
     except FileNotFoundError as exc:
-        raise ErreurAnalyse(f"binaire introuvable : {binaire}") from exc
+        raise ErreurAnalyse("binaire Copilot introuvable") from exc
     except subprocess.TimeoutExpired as exc:
-        raise ErreurAnalyse(f"délai dépassé ({delai_s} s)") from exc
+        raise ErreurAnalyse(f"délai dépassé ({delai_s} s)", lance=True,
+                            tokens=copilot_format.tokens_usage(fichier_usage)) from exc
+    except (OSError, UnicodeError) as exc:
+        raise ErreurAnalyse("échec de l'appel à Copilot") from exc
     finally:
         shutil.rmtree(travail, ignore_errors=True)
-    tokens = copilot_format.tokens_usage(fichier_usage)
-    try:
-        fichier_usage.unlink()
-    except OSError:
-        pass
-    if resultat.returncode != 0:
-        raise ErreurAnalyse(f"copilot a terminé avec le code {resultat.returncode}")
-    return resultat.stdout, tokens, identifiant
+        fichier_usage.unlink(missing_ok=True)
 
 
 def analyser(prompt: str, refs: Set[str], schema: Dict[str, Any], identifiant: str, **options: Any) -> ResultatAnalyse:
     resultat = ResultatAnalyse(identifiant)
-    try:
-        stdout, resultat.tokens, _ = appeler_copilot(prompt, identifiant=identifiant, **options)
-    except ErreurAnalyse as exc:
-        resultat.erreurs = [str(exc)]
-        return resultat
+    # Laisser remonter les pannes du CLI : seule une réponse reçue peut être rejetée.
+    stdout, resultat.tokens, _ = appeler_copilot(prompt, identifiant=identifiant, **options)
     resultat.sortie, resultat.erreurs = lire_reponse(stdout, schema, refs)
     return resultat

@@ -10,12 +10,14 @@ FAKE_COPILOT_MODE choisit la réponse :
   texte_libre  code de suggestion inventé (texte libre)
   ref_inconnue cible absente du résumé
   echec        code de sortie 1
+  lent         délai dépassé après écriture du relevé
 FAKE_COPILOT_JOURNAL : fichier où chaque appel ajoute une ligne JSON (arguments sans le prompt).
 """
 import json
 import os
 import re
 import sys
+import time
 
 
 def main() -> int:
@@ -34,6 +36,8 @@ def main() -> int:
             json.dump({"models": {"m": usage}, "agents": {"main": usage}}, fichier)
 
     mode = os.environ.get("FAKE_COPILOT_MODE", "valide")
+    if mode == "lent":
+        time.sleep(5)
     if mode == "echec":
         print("erreur simulée", file=sys.stderr)
         return 1

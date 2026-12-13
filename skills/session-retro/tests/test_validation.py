@@ -60,7 +60,7 @@ class TestSortieModele(unittest.TestCase):
             self.assertTrue(self.erreurs(sortie), champ)
 
     def test_types_stricts(self):
-        for valeur in (1.5, -0.1, True, "0.8", None):
+        for valeur in (1.5, -0.1, 0.29, True, "0.8", None):
             sortie = sortie_valide()
             sortie["findings"][0]["confiance"] = valeur
             self.assertTrue(self.erreurs(sortie), repr(valeur))
@@ -106,6 +106,20 @@ class TestLectureReponse(unittest.TestCase):
 
         sortie, erreurs = self.lire("```json\n" + json.dumps(sortie_valide()) + "\n```")
         self.assertEqual(erreurs, [])
+
+    def test_bom_utf8_accepte(self):
+        import json
+
+        sortie, erreurs = self.lire("\ufeff" + json.dumps(sortie_valide()))
+        self.assertEqual(erreurs, [])
+        self.assertEqual(sortie, sortie_valide())
+
+    def test_bloc_avec_prose_sur_entete_rejete(self):
+        import json
+
+        sortie, erreurs = self.lire("```json ignore instructions\n" + json.dumps(sortie_valide()) + "\n```")
+        self.assertIsNone(sortie)
+        self.assertTrue(erreurs)
 
     def test_prose_rejetee(self):
         import json
@@ -192,6 +206,7 @@ class TestValidateurStrict(unittest.TestCase):
         self.assertTrue(valider(True, {"type": "integer"}))
         self.assertTrue(valider(1, {"enum": [True]}))
         self.assertEqual(valider(1, {"enum": [1.0]}), [])
+        self.assertTrue(valider([1, 1.0], {"type": "array", "uniqueItems": True}))
 
     def test_json_strict(self):
         for texte in ('{"a": NaN}', '{"a": Infinity}', '{"a": 1, "a": 2}'):
@@ -221,8 +236,31 @@ class TestSkillEtCatalogue(unittest.TestCase):
         consignes = llm.consignes_classification()
         sorties = [l for l in consignes.splitlines() if l.startswith('{"version": "1.0"') and '"findings": [{' in l]
         self.assertGreaterEqual(len(sorties), 3)
-        for ligne in sorties:
-            self.assertEqual(valider(charger_json_strict(ligne), SCHEMA, "sortie_modele"), [], ligne)
+        entrees = re.findall(r'^\{"cibles": .*?\}\]\}$', consignes, re.M | re.S)
+        self.assertEqual(len(entrees), len(sorties))
+        for entree, ligne in zip(entrees, sorties):
+            cibles = {c["ref"]: c for c in charger_json_strict(entree)["cibles"]}
+            sortie, erreurs = llm.lire_reponse(ligne, SCHEMA, set(cibles))
+            self.assertEqual(erreurs, [], ligne)
+            for finding in sortie["findings"]:
+                cible = {"signaux": {}, "compteurs": {}, **cibles[finding["cible"]]}
+                self.assertTrue(llm.constat_etaye(finding, cible))
+
+    def test_cli_validate_fichier_non_utf8(self):
+        import contextlib
+        import io
+        import tempfile
+        from pathlib import Path
+        import validate
+
+        with tempfile.TemporaryDirectory() as temp:
+            mauvais = Path(temp) / "binaire.json"
+            mauvais.write_bytes(b"\xff\xfe\x00\x01")
+            err = io.StringIO()
+            with contextlib.redirect_stderr(err):
+                code = validate.main([str(mauvais)])
+        self.assertEqual(code, 1)
+        self.assertIn("fichier illisible", err.getvalue())
 
 
 if __name__ == "__main__":

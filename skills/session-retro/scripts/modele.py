@@ -8,15 +8,16 @@ Genres de faits (Fait.genre) et champs utilisés :
 - debut                : modele
 - fin                  : normale (bool)
 - message_utilisateur  : texte
-- message_assistant    : texte, agent
-- skill                : nom, source, declenchement, sha256, agent
-- agent_debut          : nom, appel, agent
-- agent_fin            : nom, appel, succes, annule, duree_ms, tokens, appels_outils, texte (erreur)
+- message_assistant    : texte, a_texte (bool, défaut True), agent
+- skill                : nom, origine, declenchement, agent
+- agent_debut          : nom, appel, instance (facultatif), agent
+- agent_fin            : nom, appel, instance (facultatif), succes, annule, duree_ms, tokens, appels_outils, texte (erreur)
 - agent_selection      : nom          (agent personnalisé choisi pour la session principale)
 - agent_deselection    : —
-- outil                : nom, appel, succes, texte (erreur), agent
+- outil                : nom, appel, succes (bool ou None), texte (erreur), agent ; au lancement si connu.
+                         rang_debut et rang_fin (facultatifs) distinguent appels successifs et parallèles.
 - permission           : accordee (bool), agent
-- interruption         : —
+- interruption         : utilisateur (bool, uniquement si l'origine est explicite)
 - erreur               : texte
 - usage                : tokens, agent
 - compaction           : —
@@ -70,5 +71,5 @@ class SessionLue:
     repertoire_travail: Optional[str]
     faits: List[Fait]
     lignes_illisibles: int = 0
-    # Origine et SHA-256 des agents, résolus par le module de format (nom -> (origine, sha256)).
-    agents_connus: Dict[str, Any] = field(default_factory=dict)
+    # Origine des agents, résolue par le module de format (nom -> origine).
+    agents_connus: Dict[str, str] = field(default_factory=dict)
