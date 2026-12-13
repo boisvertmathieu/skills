@@ -10,6 +10,37 @@ from evaluer_classification import evaluer
 
 
 class TestEvaluation(unittest.TestCase):
+    def test_bon_diagnostic_mauvaise_action_et_abstentions(self):
+        a = dict(cible="c1", type="echec_execution", categorie="erreur", suggestions=["COMMANDE_A_CORRIGER"])
+        b = dict(a, suggestions=["PREREQUIS_A_DOCUMENTER"])
+        scores = evaluer(map(json.dumps, [
+            {"attendus": [a], "obtenus": [b]}, {"attendus": [a], "obtenus": [a]},
+            {"attendus": [a], "statut": "reportee"}, {"attendus": [], "obtenus": []},
+            {"attendus": [], "obtenus": [a]}, {"attendus": [], "statut": "rejetee"},
+        ]))
+        self.assertEqual(scores["global"]["vrais_positifs"], 2)
+        self.assertEqual(scores["actions"]["precision"], 1 / 3)
+        self.assertEqual(scores["actions"]["rappel"], 1 / 3)
+        self.assertEqual(scores["abstentions"], {"attendues_sur_sessions_analysees": 2, "correctes": 1})
+        for codes in (["texte privé"], ["PRATIQUE_A_CONSERVER"], ["COMMANDE_A_CORRIGER"] * 2):
+            with self.assertRaisesRegex(ValueError, "^cas invalide à la ligne 1$"):
+                evaluer([json.dumps({"attendus": [dict(a, suggestions=codes)], "obtenus": []})])
+
+    def test_corpus_de_pertinence_avec_classifieur_naif(self):
+        tests = Path(__file__).resolve().parent
+        racine = tests / "fixtures/pertinence"
+        reponse = subprocess.run(
+            [sys.executable, str(tests / "produire_corpus.py"), str(racine / "annotations.jsonl"),
+             "--racine", str(racine), "--github", str(racine / "github")],
+            capture_output=True, text=True, check=True, env={"PATH": os.environ["PATH"], "LANG": "C.UTF-8"},
+        )
+        scores = evaluer(reponse.stdout.splitlines())
+        self.assertEqual(scores["actions"]["sessions_annotees"], 4)
+        self.assertEqual(scores["actions"]["faux_negatifs"], 3)
+        self.assertEqual(scores["corpus_complet"]["global"]["faux_negatifs"], 2)
+        for texte in ("synthese", "exporter", "--compact", "description"):
+            self.assertNotIn(texte, reponse.stdout)
+
     def test_references_locales_et_sessions_sans_constat(self):
         a = {"cible": "c1", "type": "echec_execution", "categorie": "erreur"}
         b = {"cible": "c2", "type": "bonne_delegation", "categorie": "bon_coup"}

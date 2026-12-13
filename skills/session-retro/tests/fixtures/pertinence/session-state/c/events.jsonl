@@ -1,0 +1,5 @@
+{"type": "skill.invoked", "data": {"name": "exporter", "source": "custom", "content": "---\nname: exporter\ndescription: Produit un export tabulaire.\n---\nExécute `table --ancien` puis vérifie le fichier généré."}}
+{"type": "skill.invoked", "data": {"name": "exporter", "source": "custom", "content": "---\nname: exporter\ndescription: Produit un export tabulaire.\n---\nExécute `table --ancien` puis vérifie le fichier généré."}}
+{"type": "subagent.started", "data": {"agentName": "synthese", "toolCallId": "r1"}}
+{"type": "subagent.completed", "data": {"toolCallId": "r1"}}
+{"type": "session.shutdown", "data": {"shutdownType": "routine"}}

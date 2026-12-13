@@ -156,11 +156,11 @@ class TestAntiFuite(TestAvecEnvironnement):
         self.assertTrue(otlp.verifier_charge(altere, self._schema()))
         self.assertTrue(log["attributes"])
 
-    def test_texte_et_noms_absents_du_resume_par_defaut(self):
-        self.assertFalse(config.Config({}).extraits)
+    def test_texte_et_noms_absents_du_resume_si_extraits_desactives(self):
+        self.assertTrue(config.Config({}).extraits)
         self.assertFalse(config.Config({"SESSION_RETRO_EXCERPTS": "erreur"}).extraits)
         exemple = config.lire_fichier_env(FIXTURES.parents[2] / "config" / "config.example.env")
-        self.assertFalse(config.Config(exemple).extraits)
+        self.assertTrue(config.Config(exemple).extraits)
         with mock.patch.object(llm, "appeler_copilot", wraps=llm.appeler_copilot) as appel:
             self.lancer("--dry-run", "--session", SESSION_A)
         prompt = appel.call_args.args[0]
@@ -169,24 +169,19 @@ class TestAntiFuite(TestAvecEnvironnement):
             self.assertNotIn(texte, resume)
         self.assertIn("commande_introuvable", resume)
 
-    def test_ancien_defaut_ne_vaut_pas_consentement(self):
+    def test_extraits_reglages_compatibles_et_priorite_environnement(self):
         fichier = self.config / "config.env"
-        fichier.write_text("SESSION_RETRO_EXCERPTS=1\n", encoding="utf-8")
         with mock.patch.dict(os.environ):
             del os.environ["SESSION_RETRO_EXCERPTS"]
-            statut = self.lancer("--status")
-            self.assertIn("Extraits transmis à Copilot : non", statut["stdout"])
-            self.assertIn("extraits désactivés", statut["stderr"])
-            with mock.patch.object(llm, "appeler_copilot", wraps=llm.appeler_copilot) as appel:
-                self.lancer("--dry-run", "--session", SESSION_A)
-            self.assertNotIn("pytest-gen", appel.call_args.args[0])
-            fichier.write_text("SESSION_RETRO_EXCERPTS=copilot\n", encoding="utf-8")
-            self.assertTrue(config.charger().extraits)
-            for valeur in ("0", "1", "yes"):
+            for valeur in ("1", "copilot"):
+                fichier.write_text(f"SESSION_RETRO_EXCERPTS={valeur}\n", encoding="utf-8")
+                self.assertTrue(config.charger().extraits)
+            for valeur in ("0", "yes", ""):
                 os.environ["SESSION_RETRO_EXCERPTS"] = valeur
                 self.assertFalse(config.charger().extraits)
+                self.assertNotIn("pytest-gen", self.lancer("--digest", SESSION_A)["stdout"])
 
-    def test_extraits_autorises_vers_copilot_jamais_vers_otlp(self):
+    def test_extraits_vers_copilot_jamais_vers_otlp(self):
         with mock.patch.dict(os.environ, {"SESSION_RETRO_EXCERPTS": "copilot"}):
             self.assertIn("pytest-gen", self.lancer("--digest", SESSION_A)["stdout"])
             _, brut = self.charge_simulee()
@@ -277,72 +272,6 @@ class TestAntiFuite(TestAvecEnvironnement):
         self.assertTrue(llm._option_fusion_inconnue(b"flag provided but not defined: -fusion-tier", b""))
         self.assertTrue(llm._option_fusion_inconnue(b"Unknown argument: fusion-tier", b""))
         self.assertTrue(llm._option_fusion_inconnue(b"error: unrecognized arguments: --fusion-tier high", b""))
-
-    def test_delegation_wsl_filtre_variables(self):
-        import session_retro
-
-        with mock.patch.object(session_retro.subprocess, "run", side_effect=OSError):
-            env = session_retro._env_vers_wsl({
-                "PATH": "C:\\Windows",
-                "OTEL_EXPORTER_OTLP_HEADERS": "Authorization=secret",
-                "SESSION_RETRO_MODEL": "fusion",
-                "SESSION_RETRO_WSL_DISTRO": "Ubuntu",
-                "SESSION_RETRO_CONFIG": r"C:\Users\dev\config.env",
-                "SESSION_RETRO_COPILOT_HOME": "~/.copilot",
-                "WSLENV": "EXISTANT/u:OTEL_EXPORTER_OTLP_HEADERS:SESSION_RETRO_CONFIG/p:SESSION_RETRO_WSL_DISTRO",
-            })
-        entrees_wsl = env["WSLENV"].split(":")
-        self.assertIn("EXISTANT/u", entrees_wsl)
-        self.assertIn("SESSION_RETRO_MODEL", entrees_wsl)
-        self.assertIn("SESSION_RETRO_CONFIG", entrees_wsl)
-        self.assertNotIn("SESSION_RETRO_CONFIG/p", entrees_wsl)
-        self.assertNotIn("OTEL_EXPORTER_OTLP_HEADERS", env["WSLENV"])
-        self.assertNotIn("SESSION_RETRO_WSL_DISTRO", env["WSLENV"])
-        self.assertEqual(env["SESSION_RETRO_CONFIG"], "/mnt/c/Users/dev/config.env")
-        self.assertEqual(env["SESSION_RETRO_COPILOT_HOME"], "~/.copilot")
-        self.assertEqual(
-            session_retro._distro_depuis_unc(Path(r"\\wsl.localhost\Ubuntu-24.04\home\dev\session_retro.py")),
-            "Ubuntu-24.04",
-        )
-        self.assertEqual(
-            session_retro._chemin_windows_vers_wsl(Path(r"\\wsl.localhost\Ubuntu\home\dev\session_retro.py")),
-            "/home/dev/session_retro.py",
-        )
-        with mock.patch.object(session_retro.subprocess, "run", side_effect=OSError):
-            self.assertEqual(
-                session_retro._chemin_windows_vers_wsl(Path(r"C:\Users\dev\skills\session_retro.py")),
-                "/mnt/c/Users/dev/skills/session_retro.py",
-            )
-
-    def test_delegation_wsl_utilise_exec_sans_shell(self):
-        import session_retro
-
-        appels = []
-
-        def faux_run(cmd, **kwargs):
-            appels.append(cmd)
-            res = mock.MagicMock()
-            res.returncode = 0
-            res.stdout = "/mnt/c/Users/dev/my$dir/session_retro.py\n" if "wslpath" in cmd else ""
-            return res
-
-        with mock.patch.object(session_retro.subprocess, "run", side_effect=faux_run):
-            code = session_retro._deleguer_wsl(
-                ["--digest", "$(echo pwned)"],
-                script=Path(r"C:\Users\dev\my$dir\session_retro.py"),
-                distro="Ubuntu",
-            )
-        self.assertEqual(code, 0)
-        self.assertEqual(len(appels), 2)
-        for cmd in appels:
-            self.assertIn("--exec", cmd)
-            self.assertNotIn("--", cmd)
-        self.assertEqual(appels[0], ["wsl.exe", "-d", "Ubuntu", "--exec", "wslpath", "-a", r"C:\Users\dev\my$dir\session_retro.py"])
-        self.assertEqual(
-            appels[1],
-            ["wsl.exe", "-d", "Ubuntu", "--exec", "python3", "-X", "utf8",
-             "/mnt/c/Users/dev/my$dir/session_retro.py", "--digest", "$(echo pwned)"],
-        )
 
     def test_bom_utf8_config_entetes_noms_cle(self):
         from pseudo import lire_cle

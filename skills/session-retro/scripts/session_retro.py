@@ -25,19 +25,15 @@ Options :
 from __future__ import annotations
 
 import argparse
-try:
-    import fcntl
-except ImportError:  # Windows : délégation vers WSL avant toute pose de verrou
-    fcntl = None  # type: ignore[assignment]
+import fcntl
 import json
 import os
-import re
 import secrets
 import shutil
 import subprocess
 import sys
 import uuid
-from collections import Counter
+from collections import Counter, defaultdict
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
@@ -49,6 +45,7 @@ import copilot_format  # noqa: E402
 import extract  # noqa: E402
 import llm  # noqa: E402
 import otlp  # noqa: E402
+from definitions import Catalogue  # noqa: E402
 from modele import SessionDisque  # noqa: E402
 from pseudo import ErreurCle, Pseudonymiseur, identifiant_dev, lire_cle  # noqa: E402
 from state import STATUTS_FINAUX, ErreurEtat, Etat, iso, maintenant  # noqa: E402
@@ -68,93 +65,8 @@ def journal(message: str) -> None:
     print(message, file=sys.stderr)
 
 
-_VARS_CHEMIN_WSL = frozenset({
-    "SESSION_RETRO_CONFIG",
-    "SESSION_RETRO_STATE_DIR",
-    "SESSION_RETRO_COPILOT_HOME",
-    "SESSION_RETRO_COPILOT_BIN",
-    "SESSION_RETRO_HMAC_KEY_FILE",
-    "SESSION_RETRO_OTLP_HEADERS_FILE",
-    "SESSION_RETRO_OTLP_CA_FILE",
-    "SESSION_RETRO_NOMS_AUTORISES_FILE",
-})
-_MOTIF_UNC_WSL = re.compile(r"^(?:\\\\|//)wsl(?:\.localhost|\$)[\\/]([^\\/]+)([\\/].*)$", re.I)
-_MOTIF_LECTEUR_WIN = re.compile(r"^([A-Za-z]):[\\/](.*)$")
-
-
-def _est_chemin_windows(valeur: str) -> bool:
-    return bool(_MOTIF_LECTEUR_WIN.match(valeur) or _MOTIF_UNC_WSL.match(valeur))
-
-
-def _distro_depuis_unc(chemin: Path) -> str:
-    m = _MOTIF_UNC_WSL.match(str(chemin))
-    return m.group(1) if m else ""
-
-
-def _chemin_windows_vers_wsl(chemin: Path, distro: str = "") -> str:
-    """Convertit un chemin Windows en chemin WSL (via wslpath, sinon repli /mnt/<lecteur>)."""
-    brut = str(chemin)
-    unc = _MOTIF_UNC_WSL.match(brut)
-    if unc:
-        return unc.group(2).replace("\\", "/")
-    commande = ["wsl.exe", *(["-d", distro] if distro else []), "--exec", "wslpath", "-a", brut]
-    try:
-        res = subprocess.run(
-            commande, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=10, check=False,
-        )
-        if res.returncode == 0 and res.stdout.strip():
-            return res.stdout.strip()
-    except (OSError, subprocess.SubprocessError):
-        pass
-    lecteur = _MOTIF_LECTEUR_WIN.match(brut)
-    if lecteur:
-        return f"/mnt/{lecteur.group(1).lower()}/{lecteur.group(2).replace(chr(92), '/')}"
-    return brut.replace("\\", "/")
-
-
-def _env_vers_wsl(env: Dict[str, str], distro: str = "") -> Dict[str, str]:
-    """Transmet uniquement les variables SESSION_RETRO_* (hors WSL_DISTRO) via WSLENV."""
-    sortie = dict(env)
-    existantes = [
-        e for e in sortie.get("WSLENV", "").split(":")
-        if e and not e.split("/", 1)[0].upper().startswith(("OTEL_", "COPILOT_OTEL_", "SESSION_RETRO_"))
-    ]
-    for cle in sorted(sortie):
-        if cle.startswith("SESSION_RETRO_") and cle != "SESSION_RETRO_WSL_DISTRO":
-            if cle in _VARS_CHEMIN_WSL and _est_chemin_windows(sortie[cle]):
-                sortie[cle] = _chemin_windows_vers_wsl(Path(sortie[cle]), distro)
-            existantes.append(cle)
-    if existantes:
-        sortie["WSLENV"] = ":".join(existantes)
-    elif "WSLENV" in sortie:
-        del sortie["WSLENV"]
-    return sortie
-
-
-def _deleguer_wsl(argv: List[str], script: Optional[Path] = None, distro: Optional[str] = None) -> int:
-    """Exécute session_retro.py dans WSL afin d'utiliser la session GitHub Copilot de l'utilisateur."""
-    script_resolu = (
-        Path(__file__).resolve()
-        if script is None
-        else (script if _est_chemin_windows(str(script)) else script.resolve())
-    )
-    distribution = (
-        distro if distro is not None else os.environ.get("SESSION_RETRO_WSL_DISTRO", "").strip()
-    ) or _distro_depuis_unc(script_resolu)
-    if distribution.startswith("-"):
-        journal("SESSION_RETRO_WSL_DISTRO invalide.")
-        return CODE_CONFIG
-    cible = _chemin_windows_vers_wsl(script_resolu, distribution)
-    commande = ["wsl.exe", *(["-d", distribution] if distribution else []), "--exec", "python3", "-X", "utf8", cible, *argv]
-    try:
-        resultat = subprocess.run(commande, env=_env_vers_wsl(dict(os.environ), distribution), check=False)
-        return resultat.returncode
-    except FileNotFoundError:
-        journal("wsl.exe introuvable : exécutez session-retro dans WSL.")
-        return CODE_CONFIG
-    except OSError as exc:
-        journal(f"impossible de lancer WSL : {exc}")
-        return CODE_CONFIG
+def catalogue_local(cfg: configuration.Config) -> Catalogue:
+    return Catalogue(cfg.chemin("SESSION_RETRO_GITHUB_HOME"), cfg.extraits_definitions)
 
 
 class Verrou:
@@ -165,7 +77,7 @@ class Verrou:
         self.fichier = None
 
     def __enter__(self) -> bool:
-        if os.environ.get("SESSION_RETRO_LOCK_HELD") == "1" or fcntl is None:
+        if os.environ.get("SESSION_RETRO_LOCK_HELD") == "1":
             return True
         self.chemin.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
         self.fichier = open(self.chemin, "a+")
@@ -206,11 +118,13 @@ class Execution:
         self.travail = cfg.dossier_etat / "travail"
         self._travail_resolu = self.travail.resolve()
         self.racine = copilot_format.racine_copilot(cfg.texte("SESSION_RETRO_COPILOT_HOME"))
+        self.catalogue = catalogue_local(cfg)
+        self.definitions_vues: Counter = Counter()
         self.noms_autorises = set(cfg.noms_autorises()) | set(copilot_format.AGENTS_INTEGRES) | set(copilot_format.SKILLS_INTEGRES)
         self.schema = schema_avec_noms(charger_schema(), self.noms_autorises)
         chemin_cle = cfg.chemin("SESSION_RETRO_HMAC_KEY_FILE")
         if rapport and not chemin_cle.exists():
-            # --rapport reste strictement local et n'exporte jamais en OTLP.
+            # --rapport appelle Copilot mais n'exporte jamais en OTLP.
             cle = secrets.token_bytes(32)
         else:
             cle = lire_cle(chemin_cle)
@@ -384,7 +298,7 @@ class Execution:
             if not forcer and not self.inclure_en_cours and not self.terminee(lue):
                 self.bilan["sessions_en_cours"] += 1
                 continue
-            extraction = extract.extraire(lue, self.cfg.extraits)
+            extraction = extract.extraire(lue, self.cfg.extraits, self.catalogue)
             if not extraction.cibles:
                 self.bilan["sessions_sans_cible"] += 1
                 if not self.dry_run:
@@ -426,11 +340,14 @@ class Execution:
             self.bilan["sessions_analysees"] += 1
             self.bilan["cibles_analysees"] += len(extraction.cibles)
             self.bilan["findings"] += len(findings)
-            if self.dry_run:
+            if self.dry_run and not self.rapport:
                 self.findings_dry_run.extend(findings)
+                continue
+            if self.rapport:
                 for cible in extraction.cibles:
                     cle_cible = (cible.type, cible.nom)
                     self.cibles_vues[cle_cible] = self.cibles_vues.get(cle_cible, 0) + 1
+                    self.definitions_vues[cible.definition["etat"]] += 1
                 par_ref = {c.ref: c for c in extraction.cibles}
                 for ref, finding in resultats:
                     cible = par_ref[ref]
@@ -448,6 +365,7 @@ class Execution:
                         "suggestions": list(finding["suggestions"]),
                         "compteurs": dict(cible.compteurs),
                         "signaux": dict(cible.signaux),
+                        "definition": {k: v for k, v in cible.definition.items() if k != "passages"},
                     })
                 continue
             if findings:
@@ -545,7 +463,9 @@ def afficher_statut(cfg: configuration.Config) -> int:
     print(f"Dossier d'état : {cfg.dossier_etat}")
     print(f"Collecteur OTLP : {hote}" + (" (valeur fictive, export désactivé)" if configuration.est_endpoint_fictif(hote) else ""))
     print(f"Modèle : {_modele_affiche(cfg)}")
-    print("Extraits transmis à Copilot : " + ("oui" if cfg.extraits else "non"))
+    print("Extraits de session transmis à Copilot : " + ("oui" if cfg.extraits else "non"))
+    print(f"Définitions locales : {cfg.chemin('SESSION_RETRO_GITHUB_HOME')}")
+    print("Passages de définitions transmis à Copilot : " + ("oui" if cfg.extraits_definitions else "non"))
     if not cfg.extraits:
         print(LIMITES_SANS_EXTRAITS)
     derniere = etat.donnees.get("derniere_execution")
@@ -603,6 +523,35 @@ def lister_sessions_locales(cfg: configuration.Config, heures: Optional[int]) ->
     return CODE_OK
 
 
+_ETATS_DEFINITION = {
+    "identique": "contenu identique au journal",
+    "actuelle": "version installée, version exécutée inconnue",
+    "differente": "contenu différent du journal, reproduire avec la version installée",
+    "autre_chemin": "autre installation dans le journal, vérifier la version",
+    "absente": "définition introuvable",
+    "ambigue": "plusieurs définitions possibles",
+    "hors_perimetre": "hors périmètre",
+    "illisible": "définition illisible",
+    "trop_grande": "définition trop volumineuse",
+}
+
+
+def _repere_local(definition: Dict[str, Any]) -> str:
+    etat = _ETATS_DEFINITION[definition["etat"]]
+    liens = definition.get("correspondances", {})
+    mentions = definition.get("mentions", {})
+    lignes = {**liens, **mentions}
+    if not lignes:
+        return etat
+    reperes = ", ".join(f"{k} L{v}" for k, v in lignes.items())
+    detail = f"{etat} — repères à vérifier dans le fichier installé ({reperes})"
+    if "prerequis_cite" in liens:
+        return detail + ". Vérifier si le prérequis est déjà expliqué et si son contrôle a été exécuté."
+    if "option_invalide" in liens:
+        return detail + ". Vérifier si la ligne prescrit cette option et tester la commande avec la version utilisée."
+    return detail
+
+
 def formater_rapport_local(execution: Execution, heures: Optional[int], session_cible: Optional[str] = None) -> str:
     """Rapport local lisible pour rétroaction sur les agents et skills (jamais exporté en OTLP)."""
     if session_cible is not None:
@@ -619,10 +568,13 @@ def formater_rapport_local(execution: Execution, heures: Optional[int], session_
     lignes = [
         f"# Rétrospective locale session-retro ({fenetre})",
         "",
-        f"- Modèle : `{modele_md}` (local uniquement, aucun export OTLP)",
+        f"- Modèle : `{modele_md}` (classification Copilot, aucun export OTLP)",
         f"- Sessions lues : {bilan['sessions_lues']} | analysées : {bilan['sessions_analysees']} | sans cible : {bilan['sessions_sans_cible']} | en cours : {bilan['sessions_en_cours']} | reportées : {bilan['sessions_reportees']} | rejetées : {bilan['sessions_en_echec']}",
         f"- Constats validés : {bilan['findings']} (erreurs : {sum(1 for c in execution.constats_locaux if c['categorie'] == 'erreur')}, améliorations : {sum(1 for c in execution.constats_locaux if c['categorie'] == 'amelioration')}, bons coups : {sum(1 for c in execution.constats_locaux if c['categorie'] == 'bon_coup')})",
     ]
+    if execution.definitions_vues:
+        couverture = ", ".join(f"{_ETATS_DEFINITION[k]} ({n})" for k, n in sorted(execution.definitions_vues.items()))
+        lignes.append(f"- Définitions par cible et par session — {couverture}")
     if bilan["erreurs_copilot"] > 0:
         detail = f" ({execution.derniere_erreur_copilot})" if execution.derniere_erreur_copilot else ""
         lignes.append(
@@ -661,27 +613,30 @@ def formater_rapport_local(execution: Execution, heures: Optional[int], session_
         return "\n".join(lignes)
 
     par_cible: Dict[Tuple[str, str], List[Dict[str, Any]]] = {}
-    actions_correctives: Counter = Counter()
-    cibles_par_action: Dict[str, List[str]] = {}
-    gravite_par_action: Dict[str, int] = {}
+    # Une action compte une seule fois par cible et session, même si plusieurs
+    # types de constats la motivent. Les autres sessions de la cible restent au dénominateur.
+    actions = defaultdict(list)
     for constat in execution.constats_locaux:
-        par_cible.setdefault((constat["cible_type"], constat["cible_nom"]), []).append(constat)
-        if constat["categorie"] in ("erreur", "amelioration"):
-            nom_affiche = f"{constat['cible_type']}:{' '.join(constat['cible_nom'].split()).replace('`', chr(39))}"
-            sev = ordre_sev[constat["severite"]]
+        cle = (constat["cible_type"], constat["cible_nom"])
+        par_cible.setdefault(cle, []).append(constat)
+        if constat["categorie"] != "bon_coup":
             for code in constat["suggestions"]:
-                actions_correctives[code] += 1
-                gravite_par_action[code] = min(gravite_par_action.get(code, 99), sev)
-                if nom_affiche not in cibles_par_action.setdefault(code, []):
-                    cibles_par_action[code].append(nom_affiche)
+                actions[cle, code].append(constat)
 
-    if actions_correctives:
-        lignes.append("")
-        lignes.append("## Synthèse des actions prioritaires")
-        for code, nb in sorted(actions_correctives.items(), key=lambda kv: (-kv[1], gravite_par_action[kv[0]], kv[0])):
-            sens = f" — {catalogue[code]}" if code in catalogue else ""
-            concernees = ", ".join(f"`{c}`" for c in sorted(cibles_par_action[code]))
-            lignes.append(f"- `{code}` ({nb}x, {concernees}){sens}")
+    if actions:
+        lignes.extend(["", "## Synthèse des actions prioritaires"])
+        priorites = []
+        for (cle, code), constats in actions.items():
+            nb = len({c["session"] for c in constats})
+            gravite = min(ordre_sev[c["severite"]] for c in constats)
+            confiance = max(c["confiance"] for c in constats)
+            priorites.append((gravite, -nb, -confiance, cle, code))
+        for _, moins_sessions, _, cle, code in sorted(priorites):
+            nom = " ".join(cle[1].split()).replace("`", "'")
+            total = execution.cibles_vues.get(cle) or len({c["session"] for c in par_cible[cle]})
+            sens = catalogue.get(code, code)
+            unite = "session" if total == 1 else "sessions"
+            lignes.append(f"- `{cle[0]}:{nom}` — `{code}` ({-moins_sessions}/{total} {unite}) — Piste à vérifier, {sens}")
 
     for (type_cible, nom_cible), elements in sorted(
         par_cible.items(),
@@ -697,6 +652,8 @@ def formater_rapport_local(execution: Execution, heures: Optional[int], session_
                 f"- **[{c['categorie']}]** `{c['type']}` — sévérité `{c['severite']}`, confiance `{c['confiance']:.2f}` "
                 f"(session `{sid_propre}`, {c['date_session']}, origine `{c['cible_origine']}`, déclenchement `{c['cible_declenchement']}`)"
             )
+            if c.get("definition"):
+                lignes.append("  - Définition locale — " + _repere_local(c["definition"]))
             if c["suggestions"]:
                 details = [f"`{code}` ({catalogue[code]})" if code in catalogue else f"`{code}`" for code in c["suggestions"]]
                 lignes.append("  - Suggestions : " + " ; ".join(details))
@@ -737,17 +694,13 @@ def planification(cfg: Optional[configuration.Config] = None) -> str:
             valeurs = dict(l.split("=", 1) for l in sortie.splitlines() if "=" in l)
             if valeurs.get("ActiveState") == "active":
                 timer = f"timer systemd actif, prochaine exécution {valeurs.get('NextElapseUSecRealtime') or 'inconnue'}"
-                return f"{timer}. {etat}" if "Windows" in etat else timer
+                return timer
         except (OSError, subprocess.SubprocessError):
             pass
     return etat or "aucune détectée"
 
 
 def main(argv: Optional[List[str]] = None) -> int:
-    arguments_bruts = sys.argv[1:] if argv is None else list(argv)
-    if sys.platform == "win32":
-        return _deleguer_wsl(arguments_bruts)
-
     parser = argparse.ArgumentParser(description="Rétrospective des sessions Copilot CLI, exportée en logs OTLP.")
     parser.add_argument("--dry-run", action="store_true", help="appeler Copilot et afficher la charge sans export OTLP ni marquage")
     parser.add_argument("--rapport", action="store_true", help="produire un rapport local détaillé (modèle Copilot, sans export OTLP ni marquage)")
@@ -760,7 +713,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser.add_argument("--inclure-en-cours", action="store_true", help="avec --dry-run ou --rapport, inclure les sessions encore actives ou sans arrêt explicite")
     parser.add_argument("--max-sessions", type=int, help="plafond de sessions analysées pour cette exécution")
     parser.add_argument("--max-tokens", type=int, help="plafond de tokens pour cette exécution")
-    args = parser.parse_args(arguments_bruts)
+    args = parser.parse_args(argv)
 
     if args.heures is not None and args.heures < 1:
         journal("--heures doit être strictement positif.")
@@ -830,7 +783,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         except OSError:
             journal("session illisible")
             return CODE_ERREUR
-        extraction = extract.extraire(lue, cfg.extraits)
+        extraction = extract.extraire(lue, cfg.extraits, catalogue_local(cfg))
         try:
             lots = extract.digests_bornes(extraction, cfg.extraits, cfg.entier("SESSION_RETRO_MAX_TOKENS_SESSION"),
                                           llm.octets_disponibles(llm.consignes_classification()))

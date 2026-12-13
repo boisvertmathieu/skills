@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
 # Installation idempotente de session-retro : on peut la relancer sans risque.
 #
-#   bash scripts/install.sh [--planificateur auto|systemd|windows|aucun] [--heure HH:MM]
+#   bash scripts/install.sh [--planificateur auto|systemd|aucun] [--heure HH:MM]
 #                           [--sur-place] [--destination DOSSIER] [--cle-hmac FICHIER]
 #
 # 1. copie le skill dans les skills personnels de Copilot CLI (sauf --sur-place) ;
 # 2. crée ~/.config/session-retro (config.env, otlp-headers, noms-autorises.txt, hmac.key) en mode 600 ;
-# 3. planifie l'exécution quotidienne : timer systemd utilisateur, sinon tâche Windows via wsl.exe ;
+# 3. planifie l'exécution quotidienne : timer systemd utilisateur si disponible ;
 # 4. affiche l'état.
 set -euo pipefail
 
@@ -34,7 +34,7 @@ while [ $# -gt 0 ]; do
   esac
 done
 
-case "$PLANIFICATEUR" in auto|systemd|windows|aucun) ;; *) erreur "--planificateur : auto, systemd, windows ou aucun" ;; esac
+case "$PLANIFICATEUR" in auto|systemd|aucun) ;; *) erreur "--planificateur : auto, systemd ou aucun" ;; esac
 [[ "$HEURE" =~ ^([01][0-9]|2[0-3]):[0-5][0-9]$ ]] || erreur "--heure attend HH:MM"
 
 trouver_binaire() {
@@ -200,7 +200,6 @@ printf 'mode=%s\ndestination=%s\n' "$MODE" "$DESTINATION" > "$CONFIG_DIR/install
 # --- 3. Planification
 RUN_SH="$DESTINATION/scripts/run.sh"
 systemd_utilisable() { command -v systemctl >/dev/null 2>&1 && systemctl --user show-environment >/dev/null 2>&1; }
-source "$SOURCE/scripts/planification.sh"
 
 installer_systemd() {
   local unites="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user"
@@ -227,13 +226,6 @@ PY
   echo "timer systemd utilisateur session-retro.timer (quotidien, $HEURE)" > "$CONFIG_DIR/planificateur"
   info "timer systemd activé (quotidien vers $HEURE, Persistent=true)"
 }
-installer_windows() {
-  powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass \
-    -File "$(wslpath -w "$DESTINATION/windows/register-task.ps1")" \
-    -Distro "${WSL_DISTRO_NAME:?WSL_DISTRO_NAME absent}" -Utilisateur "$(id -un)" -Script "$RUN_SH" -Heure "$HEURE"
-  echo "tâche Windows session-retro via wsl.exe (quotidienne, $HEURE)" > "$CONFIG_DIR/planificateur"
-  info "tâche planifiée Windows enregistrée (quotidienne à $HEURE, rattrapage au démarrage)"
-}
 retirer_systemd() {
   if command -v systemctl >/dev/null 2>&1; then
     systemctl --user disable --now session-retro.timer >/dev/null 2>&1 || true
@@ -244,19 +236,15 @@ retirer_systemd() {
 # Seul le choix explicite « aucun » demande de retirer une planification antérieure.
 # Un échec de détection automatique (p. ex. hors session systemd) ne le demande pas.
 if [ "$PLANIFICATEUR" = "aucun" ] && [ -f "$CONFIG_DIR/planificateur" ]; then
-  retirer_windows
   retirer_systemd
 elif [ "$PLANIFICATEUR" = "auto" ]; then
   if systemd_utilisable; then PLANIFICATEUR="systemd"
-  elif windows_utilisable; then PLANIFICATEUR="windows"
   elif [ -f "$CONFIG_DIR/planificateur" ]; then PLANIFICATEUR="conserver"
   else PLANIFICATEUR="aucun"; fi
 fi
 case "$PLANIFICATEUR" in
-  systemd) systemd_utilisable || erreur "systemd utilisateur indisponible (sous WSL : [boot] systemd=true dans /etc/wsl.conf)"
-           retirer_windows; installer_systemd ;;
-  windows) windows_utilisable || erreur "planificateur Windows indisponible (WSL et powershell.exe requis)"
-           retirer_systemd; installer_windows ;;
+  systemd) systemd_utilisable || erreur "systemd utilisateur indisponible"
+           installer_systemd ;;
   conserver) info "planification antérieure non vérifiable, état conservé" ;;
   aucun)   echo "aucun planificateur : lancez $RUN_SH vous-même, ou par cron." > "$CONFIG_DIR/planificateur"
            info "aucune planification installée" ;;

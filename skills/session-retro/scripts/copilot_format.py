@@ -34,6 +34,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Dict, Iterator, List, Optional, Tuple
 
+from definitions import empreinte
 from modele import Fait, SessionDisque, SessionLue
 
 VERSION_OBSERVEE = "1.0.124"
@@ -408,7 +409,7 @@ def lire_session(session: SessionDisque, racine: Path, extraits: bool = False) -
         elif type_ == "assistant.message":
             contenu = _texte_contenu(donnees.get("content"))
             a_texte = bool(contenu.strip()) if "content" in donnees else not bool(donnees.get("toolRequests"))
-            ajouter("message_assistant", texte=contenu if extraits else "", a_texte=a_texte)
+            ajouter("message_assistant", texte=contenu if extraits else "", a_texte=a_texte, rang=rang)
         elif type_ == "skill.invoked":
             nom = _texte(donnees.get("name")).strip() or _texte(donnees.get("skillName")).strip()
             if nom:
@@ -417,6 +418,8 @@ def lire_session(session: SessionDisque, racine: Path, extraits: bool = False) -
                     nom=nom,
                     origine=_origine_skill(donnees, nom),
                     declenchement=_declenchement_skill(donnees),
+                    chemin_declare=_texte(donnees.get("path")),
+                    empreinte=empreinte(donnees.get("content")),
                 )
         elif type_ == "subagent.started":
             instance = _id_non_vide(donnees.get("agentId")) or _id_non_vide(donnees.get("subagentRunId")) or ""
@@ -444,6 +447,7 @@ def lire_session(session: SessionDisque, racine: Path, extraits: bool = False) -
             )
             ajouter(
                 "agent_fin",
+                rang=rang,
                 nom=_nom_agent(donnees),
                 appel=appel,
                 instance=instance,

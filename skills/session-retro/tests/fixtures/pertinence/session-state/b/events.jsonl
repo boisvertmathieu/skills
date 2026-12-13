@@ -1,0 +1,6 @@
+{"type": "subagent.started", "data": {"agentName": "synthese", "toolCallId": "r1"}}
+{"type": "tool.execution_complete", "data": {"toolName": "bash", "success": false, "error": "unknown option --compact", "agentId": "r1"}}
+{"type": "tool.execution_complete", "data": {"toolName": "bash", "success": false, "error": "unknown option --compact", "agentId": "r1"}}
+{"type": "tool.execution_complete", "data": {"toolName": "bash", "success": false, "error": "unknown option --compact", "agentId": "r1"}}
+{"type": "subagent.failed", "data": {"toolCallId": "r1"}}
+{"type": "session.shutdown", "data": {"shutdownType": "routine"}}

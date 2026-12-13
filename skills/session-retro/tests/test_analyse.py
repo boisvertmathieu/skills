@@ -20,6 +20,30 @@ def extraire(*faits):
 
 
 class TestAttribution(unittest.TestCase):
+    def test_succes_et_issue_dans_la_meme_invocation_uniquement(self):
+        skill = fait("skill", nom="s")
+        ok = fait("outil", nom="outil", succes=True, rang_fin=8)
+        reponse = fait("message_assistant", rang=5)
+        for faits in (
+            [skill, ok, skill, reponse],
+            [skill, reponse, ok],
+            [skill, ok, reponse],  # lancé avant la réponse mais terminé après
+            [fait("agent_debut", nom="a", appel="x"), fait("agent_fin", appel="x", succes=True, appels_outils=5)],
+        ):
+            cible, = extraire(*faits).digest()["cibles"]
+            self.assertFalse(llm.constat_etaye(dict(type="reussite_directe", suggestions=[]), cible))
+
+    def test_une_reprise_simple_ne_resout_pas_la_boucle_d_une_autre_invocation(self):
+        skill = fait("skill", nom="s")
+        echec = fait("outil", nom="bash", succes=False)
+        ok = fait("outil", nom="bash", succes=True)
+        reponse = fait("message_assistant")
+        boucle = dict(type="boucle_ou_repetition", categorie="amelioration", suggestions=["CRITERES_ARRET_A_DEFINIR"])
+        for faits, attendu in (([skill, echec, echec, skill, echec, ok, reponse], False),
+                               ([skill, echec, echec, ok, reponse], True)):
+            cible, = extraire(*faits).digest()["cibles"]
+            self.assertEqual(llm.constat_etaye(boucle, cible), attendu)
+
     def test_agent_ferme_ne_recupere_pas_l_appel_encore_libre(self):
         for precedents in ([], [fait("outil", agent="a", succes=True)]):
             bilan = extraire(
@@ -142,7 +166,7 @@ class TestAttribution(unittest.TestCase):
 
         self.assertTrue(etaye("blocage_permission", a))
         self.assertFalse(etaye("blocage_permission", b))
-        self.assertTrue(etaye("bonne_delegation", b))
+        self.assertFalse(etaye("bonne_delegation", b))  # fin seule, aucune preuve du travail effectué
         self.assertFalse(etaye("bonne_delegation", a))
         self.assertFalse(etaye("reussite_directe", a))
         for type_ in ("interruption_utilisateur", "echec_execution", "boucle_ou_repetition", "resultat_incorrect",
