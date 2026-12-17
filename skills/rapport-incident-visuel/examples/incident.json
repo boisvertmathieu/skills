@@ -1,0 +1,149 @@
+{
+  "versionSchema": "1.0",
+  "illustration": true,
+  "rapport": {
+    "id": "INC-042",
+    "titre": "Échecs de paiement sur le canal mobile",
+    "type": "incident",
+    "statut": "brouillon",
+    "genereLe": "2026-11-27T10:30:00-05:00",
+    "langue": "fr",
+    "auteur": { "agent": "investigation-demo" },
+    "classification": "interne"
+  },
+  "portee": {
+    "question": "Quels canaux ont subi les erreurs et le retour arrière a-t-il rétabli le service ?",
+    "services": ["paiements-api", "autorisation"],
+    "environnements": ["Production simulée"],
+    "fenetre": {
+      "debut": "2026-11-27T09:00:00-05:00",
+      "fin": "2026-11-27T10:00:00-05:00",
+      "fuseau": "America/Toronto"
+    },
+    "sources": [
+      { "id": "S1", "plateforme": "Passerelle", "nature": "metriques", "description": "Requêtes et réponses 5xx par canal et par tranche de cinq minutes." },
+      { "id": "S2", "plateforme": "Déploiements", "nature": "changements", "description": "Historique des versions 7.3 et 7.4 de paiements-api." },
+      { "id": "S3", "plateforme": "Traces", "nature": "traces", "description": "Échantillon de 50 requêtes mobiles en erreur entre 9 h 25 et 9 h 30." }
+    ]
+  },
+  "resume": {
+    "essentiel": "Le canal mobile concentre 455 des 530 erreurs. Après le retour à la version 7.3, le taux global reste sous 1 % pendant les quinze dernières minutes observées.",
+    "severite": "elevee",
+    "etat": "sous-surveillance",
+    "confiance": "moyenne",
+    "pointsCles": [
+      "Le taux d’erreurs atteint 12 % entre 9 h 25 et 9 h 30.",
+      "Sur une heure, 6,5 % des requêtes mobiles échouent, contre 0,75 % sur le Web.",
+      "Les traces indiquent des délais d’attente. La cause précise reste à confirmer."
+    ]
+  },
+  "impact": {
+    "affaires": "Certains clients ont dû relancer leur paiement. Une même tentative peut produire plusieurs requêtes.",
+    "indicateurs": [
+      { "libelle": "Réponses HTTP 5xx", "valeur": "530 sur 15 600 requêtes" },
+      { "libelle": "Pic sur cinq minutes", "valeur": "12 %", "reference": "seuil de 1 %" },
+      { "libelle": "Dernière tranche", "valeur": "0,1 %", "reference": "0,2 % à 9 h" }
+    ]
+  },
+  "chronologie": [
+    { "heure": "2026-11-27T09:12:00-05:00", "type": "changement", "titre": "Version 7.4", "evenement": "La nouvelle version reçoit du trafic mobile.", "source": "S2" },
+    { "heure": "2026-11-27T09:15:00-05:00", "type": "symptome", "titre": "Hausse des 5xx", "evenement": "La première tranche au-dessus du seuil compte 27 erreurs sur 1 500 requêtes.", "source": "S1" },
+    { "heure": "2026-11-27T09:25:00-05:00", "type": "detection", "titre": "Pic à 12 %", "evenement": "La passerelle enregistre 156 réponses 5xx en cinq minutes.", "source": "S1" },
+    { "heure": "2026-11-27T09:38:00-05:00", "type": "action", "titre": "Retour à 7.3", "evenement": "L’équipe remet en service la version précédente.", "source": "S2" },
+    { "heure": "2026-11-27T09:45:00-05:00", "type": "resolution", "titre": "Sous le seuil", "evenement": "Le taux redescend à 0,2 % et reste sous le seuil jusqu’à 10 h.", "source": "S1" }
+  ],
+  "visuels": [
+    {
+      "type": "taux",
+      "titre": "Quand le seuil de 1 % a-t-il été dépassé ?",
+      "source": "S1",
+      "intervalleSecondes": 300,
+      "seuil": 1,
+      "points": [
+        ["2026-11-27T09:00:00-05:00", 2, 1000],
+        ["2026-11-27T09:05:00-05:00", 3, 1200],
+        ["2026-11-27T09:10:00-05:00", 3, 1500],
+        ["2026-11-27T09:15:00-05:00", 27, 1500],
+        ["2026-11-27T09:20:00-05:00", 84, 1400],
+        ["2026-11-27T09:25:00-05:00", 156, 1300],
+        ["2026-11-27T09:30:00-05:00", 135, 1500],
+        ["2026-11-27T09:35:00-05:00", 90, 1500],
+        ["2026-11-27T09:40:00-05:00", 24, 1200],
+        ["2026-11-27T09:45:00-05:00", 3, 1500],
+        ["2026-11-27T09:50:00-05:00", 2, 1000],
+        ["2026-11-27T09:55:00-05:00", 1, 1000]
+      ],
+      "note": "Six tranches consécutives dépassent le seuil, de 9 h 15 à 9 h 45."
+    },
+    {
+      "type": "repartition",
+      "titre": "Quel canal a le plus souffert ?",
+      "source": "S1",
+      "critere": "Canal",
+      "unite": "Erreurs",
+      "mode": "taux",
+      "lignes": [
+        { "element": "Mobile", "valeur": 455, "total": 7000 },
+        { "element": "Web", "valeur": 60, "total": 8000 },
+        { "element": "Partenaires", "valeur": 15, "total": 600 }
+      ],
+      "note": "Le Web reçoit le plus de requêtes. Le canal mobile affiche le taux d’erreurs le plus élevé."
+    },
+    {
+      "type": "diagramme",
+      "titre": "Où la requête mobile échoue-t-elle ?",
+      "source": "S3",
+      "note": "Parcours observé sur 46 des 50 traces en erreur. Les durées des appels varient.",
+      "spec": {
+        "schema_version": 1,
+        "diagram_type": "sequence",
+        "meta": { "title": "Expiration d’une demande de paiement", "viewBox": [850, 480], "output": "sequence.html", "column_fit": "spread", "locale": "en", "feedback_links": false },
+        "participants": [
+          { "id": "mobile", "type": "frontend", "label": "Mobile" },
+          { "id": "api", "type": "backend", "label": "Paiements" },
+          { "id": "auth", "type": "security", "label": "Autorisation" }
+        ],
+        "messages": [
+          { "id": "achat", "from": "mobile", "to": "api", "y": 165, "label": "Demande de paiement" },
+          { "id": "appel", "from": "api", "to": "auth", "y": 205, "label": "Autoriser le débit" },
+          { "id": "delai", "from": "api", "to": "mobile", "y": 280, "label": "HTTP 504 après 2 s", "variant": "emphasis" }
+        ],
+        "activations": [{ "participant": "api", "from": 165, "to": 280, "type": "backend" }]
+      }
+    }
+  ],
+  "constats": [
+    {
+      "id": "C1", "titre": "La baisse suit le retour arrière", "severite": "elevee",
+      "description": "Le retour arrière commence à 9 h 38. La tranche de 9 h 40 affiche encore 2 % d’erreurs. Les trois suivantes restent sous 1 %.",
+      "preuves": [
+        { "type": "mesure", "libelle": "Trois dernières tranches", "source": "S1", "valeur": "6 erreurs sur 3 500 requêtes." },
+        { "type": "mesure", "libelle": "Version servie à 9 h 45", "source": "S2", "valeur": "7.3 sur toutes les instances." }
+      ]
+    },
+    {
+      "id": "C2", "titre": "Le délai expire pendant l’autorisation", "severite": "elevee",
+      "description": "Dans 46 traces mobiles, le service de paiement cesse d’attendre après deux secondes. Quatre traces restent incomplètes.",
+      "preuves": [
+        { "type": "extrait-journal", "libelle": "Extrait anonymisé", "source": "S3", "extrait": "09:26:18  POST /paiement  504\nappel=autorisation  attente_ms=2000" }
+      ]
+    }
+  ],
+  "causeRacine": {
+    "hypothese": "La version 7.4 pourrait avoir réduit le délai accordé au service d’autorisation.",
+    "confiance": "moyenne",
+    "raisonnement": "La chronologie et les délais identiques justifient de comparer les configurations des deux versions.",
+    "constatsAppui": ["C1", "C2"],
+    "alternatives": [
+      { "hypothese": "Ralentissement du service d’autorisation", "evaluation": "Toujours possible. Les métriques du fournisseur manquent." }
+    ]
+  },
+  "recommandations": [
+    { "id": "R1", "action": "Comparer les délais configurés dans les deux versions avant de redéployer.", "priorite": "immediate", "responsable": "Équipe Paiements", "constatsLies": ["C1", "C2"] },
+    { "id": "R2", "action": "Rapprocher les tentatives et les paiements confirmés pour mesurer les abandons.", "priorite": "court-terme", "responsable": "Opérations", "constatsLies": ["C1"] }
+  ],
+  "limites": [
+    "Les 50 traces proviennent du pic d’erreurs et du canal mobile uniquement.",
+    "Le nombre de clients distincts touchés est inconnu. La surveillance couvre quinze minutes après le retour sous le seuil."
+  ]
+}

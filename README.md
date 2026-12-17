@@ -8,6 +8,7 @@ Collection personnelle de skills pour agents IA. Les skills suivent le format ou
 |---|---|
 | [`qa-test-cases`](skills/qa-test-cases/SKILL.md) | Analyse les modifications courantes d'un dépôt git et extrait, comme un analyste QA, tous les cas de tests pertinents dans un JSON structuré et validé, prêt à être transformé en collection Postman ou en scénarios Gherkin. |
 | [`rapport-observation-pdf`](skills/rapport-observation-pdf/SKILL.md) | Transforme le résultat d'une investigation sur des plateformes de surveillance (Dynatrace, Splunk…) en rapport d'observation PDF lisible par un gestionnaire et partageable dans Teams. La structure s'adapte à la situation (plan, concepts clés, sections personnalisées) ; masquage des données sensibles et carte adaptative Teams facultative. |
+| [`rapport-incident-visuel`](skills/rapport-incident-visuel/SKILL.md) | Produit un rapport HTML autonome avec Archify, une chronologie interactive, des taux d’erreurs pondérés, des comparaisons par critère et des diagrammes reliés aux preuves. |
 | [`session-retro`](skills/session-retro/SKILL.md) | Rétrospective quotidienne des sessions GitHub Copilot CLI terminées : classe l'usage de chaque agent ou skill (erreur, bon coup, amélioration) avec des codes de suggestion d'un catalogue fermé et exporte uniquement des métadonnées pseudonymisées en logs OTLP/HTTP. Propre à Copilot CLI (exception documentée à la règle d'agnosticisme). |
 
 ## Installation
@@ -81,6 +82,23 @@ python3 skills/rapport-observation-pdf/scripts/generer_rapport.py rapport.json -
 ```
 
 Prérequis : `python3` ; pour le PDF, WeasyPrint (`pip install weasyprint`), Chrome, Chromium ou Edge, ou wkhtmltopdf. Sans moteur PDF, `--html-seulement` produit un HTML autonome imprimable depuis un navigateur.
+
+## Utilisation de `rapport-incident-visuel`
+
+« À partir de l’investigation, montre quand les erreurs ont augmenté, quels canaux ont été touchés et ce qui a changé après le retour arrière. Relie chaque constat à sa source. »
+
+[Télécharger le rapport fictif](https://raw.githubusercontent.com/boisvertmathieu/skills/main/skills/rapport-incident-visuel/examples/incident.html) et ouvrir le fichier dans un navigateur pour explorer la chronologie et la séquence d’appels. Le menu **Export** permet de produire une image ou d’imprimer en PDF.
+
+![Exemple de taux d’erreurs dans le temps et de comparaison des canaux](skills/rapport-incident-visuel/examples/apercu.png)
+
+Avec Node.js 20+ et Git, depuis la racine du dépôt, installer le [moteur Archify](https://github.com/tt-a1i/archify/tree/694919b8b402137380e97b4f65f0f9ae244cf622/archify) une fois puis générer l’exemple hors ligne.
+
+```sh
+node skills/rapport-incident-visuel/scripts/archify.mjs installer
+node skills/rapport-incident-visuel/scripts/generer.mjs skills/rapport-incident-visuel/examples/incident.json -o rapport.html
+```
+
+L’agent peut fournir le JSON de `rapport-observation-pdf` et ajouter un fichier `--visuels visuels.json` sans modifier la source existante. Le [guide d’intégration](skills/rapport-incident-visuel/references/integration.md) décrit l’entrée standard, les calculs, l’installation sans réseau et les extensions. Voir aussi le [schéma](skills/rapport-incident-visuel/references/schema-rapport.json) et [l’exemple complet](skills/rapport-incident-visuel/examples/incident.json).
 
 ## Utilisation de `session-retro`
 

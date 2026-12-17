@@ -27,6 +27,15 @@
       ]
     },
     {
+      "name": "rapport-incident-visuel",
+      "description": "Transforme une investigation en rapport HTML autonome avec les diagrammes interactifs d’Archify, les taux d’erreurs et les impacts par critère.",
+      "source": "./",
+      "strict": false,
+      "skills": [
+        "./skills/rapport-incident-visuel"
+      ]
+    },
+    {
       "name": "session-retro",
       "description": "Rétrospective quotidienne des sessions GitHub Copilot CLI : classe l'usage des agents et skills (erreur, bon coup, amélioration) et exporte uniquement des métadonnées pseudonymisées en logs OTLP/HTTP.",
       "source": "./",

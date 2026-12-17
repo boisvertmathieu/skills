@@ -1,0 +1,1185 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/boisvertmathieu/skills/rapport-incident-visuel/schema-rapport.json",
+  "title": "Rapport visuel d’investigation",
+  "description": "Extension du format rapport-observation-pdf 1.0. Dates ISO 8601 avec décalage. Les contrôles de cohérence sont réalisés par le générateur.",
+  "type": "object",
+  "required": [
+    "versionSchema",
+    "rapport",
+    "portee",
+    "resume",
+    "constats",
+    "limites"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "versionSchema": {
+      "const": "1.0"
+    },
+    "rapport": {
+      "type": "object",
+      "required": [
+        "id",
+        "titre",
+        "type",
+        "statut",
+        "genereLe",
+        "langue",
+        "auteur",
+        "classification"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Identifiant stable, ex. OBS-2026-11-27-001."
+        },
+        "titre": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "type": {
+          "enum": [
+            "incident",
+            "investigation",
+            "bilan-sante",
+            "performance",
+            "capacite",
+            "validation-changement"
+          ]
+        },
+        "statut": {
+          "enum": [
+            "brouillon",
+            "final"
+          ],
+          "description": "brouillon tant qu'aucun humain n'a validé le rapport."
+        },
+        "genereLe": {
+          "type": "string"
+        },
+        "langue": {
+          "enum": [
+            "fr",
+            "en"
+          ],
+          "description": "Langue du document. Le générateur ajoute ses libellés en français."
+        },
+        "auteur": {
+          "type": "object",
+          "required": [
+            "agent"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "agent": {
+              "type": "string",
+              "description": "Nom de l'agent qui a produit le rapport."
+            },
+            "versionAgent": {
+              "type": "string"
+            },
+            "modele": {
+              "type": "string"
+            },
+            "demandePar": {
+              "type": "string",
+              "description": "Personne ou équipe qui a demandé l'investigation."
+            }
+          }
+        },
+        "valideePar": {
+          "type": "object",
+          "required": [
+            "nom",
+            "date"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "nom": {
+              "type": "string"
+            },
+            "date": {
+              "type": "string"
+            }
+          }
+        },
+        "classification": {
+          "enum": [
+            "public",
+            "interne",
+            "confidentiel",
+            "restreint"
+          ]
+        },
+        "billetsLies": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "portee": {
+      "type": "object",
+      "required": [
+        "question",
+        "services",
+        "fenetre",
+        "sources"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "question": {
+          "type": "string",
+          "description": "La question ou la demande à l'origine de l'investigation, en une phrase."
+        },
+        "services": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "string"
+          }
+        },
+        "environnements": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "fenetre": {
+          "type": "object",
+          "required": [
+            "debut",
+            "fin"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "debut": {
+              "type": "string"
+            },
+            "fin": {
+              "type": "string"
+            },
+            "fuseau": {
+              "type": "string",
+              "description": "Fuseau d'affichage, ex. America/Toronto."
+            }
+          }
+        },
+        "sources": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "required": [
+              "id",
+              "plateforme",
+              "description"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "id": {
+                "type": "string",
+                "description": "Ex. S1, S2. Référencé par les preuves."
+              },
+              "plateforme": {
+                "type": "string",
+                "description": "Ex. Dynatrace, Splunk, Grafana, Prometheus, OpenShift."
+              },
+              "nature": {
+                "enum": [
+                  "metriques",
+                  "journaux",
+                  "traces",
+                  "evenements",
+                  "problemes",
+                  "topologie",
+                  "changements",
+                  "autre"
+                ]
+              },
+              "description": {
+                "type": "string"
+              },
+              "lien": {
+                "type": "string"
+              }
+            }
+          }
+        }
+      }
+    },
+    "resume": {
+      "type": "object",
+      "required": [
+        "essentiel",
+        "severite",
+        "etat",
+        "confiance",
+        "pointsCles"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "essentiel": {
+          "type": "string",
+          "maxLength": 280,
+          "description": "Résumer en une ou deux phrases la situation, son impact et le dernier état connu."
+        },
+        "severite": {
+          "enum": [
+            "critique",
+            "elevee",
+            "moyenne",
+            "faible",
+            "info"
+          ]
+        },
+        "etat": {
+          "enum": [
+            "en-cours",
+            "attenue",
+            "resolu",
+            "sous-surveillance",
+            "aucun-probleme",
+            "inconnu"
+          ]
+        },
+        "confiance": {
+          "enum": [
+            "elevee",
+            "moyenne",
+            "faible"
+          ],
+          "description": "Confiance globale dans les conclusions."
+        },
+        "pointsCles": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 5,
+          "items": {
+            "type": "string",
+            "maxLength": 200
+          }
+        }
+      }
+    },
+    "plan": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "string"
+      },
+      "description": "Ordre des rubriques après le résumé. Inclure constats et limites. Les autres choix sont impact, conceptsCles, portee, chronologie, visuels, causeRacine, recommandations, questionsOuvertes et les identifiants des sections personnalisées."
+    },
+    "titresSections": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Remplace le titre par défaut d'une section standard (ex. constats → « Observations »).",
+      "properties": {
+        "impact": {
+          "type": "string",
+          "maxLength": 60
+        },
+        "conceptsCles": {
+          "type": "string",
+          "maxLength": 60
+        },
+        "portee": {
+          "type": "string",
+          "maxLength": 60
+        },
+        "chronologie": {
+          "type": "string",
+          "maxLength": 60
+        },
+        "constats": {
+          "type": "string",
+          "maxLength": 60
+        },
+        "causeRacine": {
+          "type": "string",
+          "maxLength": 60
+        },
+        "recommandations": {
+          "type": "string",
+          "maxLength": 60
+        },
+        "limites": {
+          "type": "string",
+          "maxLength": 60
+        },
+        "questionsOuvertes": {
+          "type": "string",
+          "maxLength": 60
+        }
+      }
+    },
+    "conceptsCles": {
+      "type": "array",
+      "maxItems": 6,
+      "description": "Notions centrales du problème, expliquées pour un gestionnaire non technique.",
+      "items": {
+        "type": "object",
+        "required": [
+          "terme",
+          "definition"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "terme": {
+            "type": "string"
+          },
+          "definition": {
+            "type": "string",
+            "description": "Explication simple, sans jargon."
+          },
+          "pertinence": {
+            "type": "string",
+            "description": "Pourquoi cette notion compte dans ce cas précis."
+          }
+        }
+      }
+    },
+    "impact": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "affaires": {
+          "type": "string",
+          "description": "Impact d'affaires en langage non technique."
+        },
+        "duree": {
+          "type": "string",
+          "description": "Ex. 47 min."
+        },
+        "indicateurs": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "libelle",
+              "valeur"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "libelle": {
+                "type": "string"
+              },
+              "valeur": {
+                "type": "string"
+              },
+              "reference": {
+                "type": "string",
+                "description": "Valeur normale pour comparaison."
+              },
+              "tendance": {
+                "enum": [
+                  "hausse-negative",
+                  "hausse-positive",
+                  "baisse-negative",
+                  "baisse-positive",
+                  "stable"
+                ]
+              }
+            }
+          }
+        },
+        "slo": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "nom",
+              "cible",
+              "mesure",
+              "respecte"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "nom": {
+                "type": "string"
+              },
+              "cible": {
+                "type": "string"
+              },
+              "mesure": {
+                "type": "string"
+              },
+              "respecte": {
+                "type": "boolean"
+              }
+            }
+          }
+        }
+      }
+    },
+    "chronologie": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "heure",
+          "evenement",
+          "type"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "heure": {
+            "type": "string"
+          },
+          "evenement": {
+            "type": "string"
+          },
+          "type": {
+            "enum": [
+              "changement",
+              "detection",
+              "symptome",
+              "observation",
+              "action",
+              "resolution"
+            ]
+          },
+          "source": {
+            "type": "string",
+            "description": "Identifiant d'une source (S1…)."
+          },
+          "titre": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 40
+          }
+        }
+      }
+    },
+    "constats": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "required": [
+          "id",
+          "titre",
+          "description",
+          "severite",
+          "preuves"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "Ex. C1, C2."
+          },
+          "titre": {
+            "type": "string",
+            "maxLength": 120
+          },
+          "description": {
+            "type": "string"
+          },
+          "severite": {
+            "enum": [
+              "critique",
+              "elevee",
+              "moyenne",
+              "faible",
+              "info"
+            ]
+          },
+          "preuves": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+              "type": "object",
+              "required": [
+                "type",
+                "libelle"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "type": {
+                  "enum": [
+                    "requete",
+                    "graphique",
+                    "mesure",
+                    "extrait-journal",
+                    "trace",
+                    "lien",
+                    "image",
+                    "tableau"
+                  ]
+                },
+                "libelle": {
+                  "type": "string"
+                },
+                "source": {
+                  "type": "string",
+                  "description": "Identifiant d'une source (S1…)."
+                },
+                "langageRequete": {
+                  "type": "string",
+                  "description": "Ex. DQL, SPL, PromQL."
+                },
+                "requete": {
+                  "type": "string",
+                  "description": "Requête exacte, reproductible."
+                },
+                "extrait": {
+                  "type": "string",
+                  "description": "Extrait de journaux ou de traces (masqué). 30 lignes max."
+                },
+                "valeur": {
+                  "type": "string",
+                  "description": "Pour type=mesure."
+                },
+                "lien": {
+                  "type": "string",
+                  "description": "Lien profond vers la plateforme."
+                },
+                "image": {
+                  "type": "string",
+                  "description": "Pièce externe du format PDF. L’image ne sera pas lue par le générateur HTML."
+                },
+                "graphique": {
+                  "$ref": "#/$defs/graphique"
+                },
+                "colonnes": {
+                  "type": "array",
+                  "minItems": 1,
+                  "items": {
+                    "type": "string"
+                  },
+                  "description": "Pour type=tableau."
+                },
+                "lignes": {
+                  "type": "array",
+                  "minItems": 1,
+                  "maxItems": 30,
+                  "items": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  },
+                  "description": "Dans un tableau, chaque ligne comprend une cellule par colonne."
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "causeRacine": {
+      "type": "object",
+      "required": [
+        "hypothese",
+        "confiance",
+        "raisonnement"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "hypothese": {
+          "type": "string"
+        },
+        "confiance": {
+          "enum": [
+            "elevee",
+            "moyenne",
+            "faible"
+          ]
+        },
+        "raisonnement": {
+          "type": "string",
+          "description": "Chaîne de raisonnement qui relie les constats à l'hypothèse."
+        },
+        "constatsAppui": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "alternatives": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "hypothese",
+              "evaluation"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "hypothese": {
+                "type": "string"
+              },
+              "evaluation": {
+                "type": "string",
+                "description": "Pourquoi elle est écartée ou moins probable."
+              }
+            }
+          }
+        }
+      }
+    },
+    "recommandations": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "id",
+          "action",
+          "priorite"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "Ex. R1, R2."
+          },
+          "action": {
+            "type": "string"
+          },
+          "priorite": {
+            "enum": [
+              "immediate",
+              "court-terme",
+              "long-terme"
+            ]
+          },
+          "responsable": {
+            "type": "string"
+          },
+          "justification": {
+            "type": "string"
+          },
+          "constatsLies": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "minItems": 0
+    },
+    "limites": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "string"
+      },
+      "description": "Éléments que l’agent n’a pas pu vérifier, données manquantes et accès refusés."
+    },
+    "questionsOuvertes": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "sections": {
+      "type": "array",
+      "description": "Sections personnalisées adaptées à la situation (ex. analyse de capacité, exposition de sécurité, comparaison avant/après).",
+      "items": {
+        "type": "object",
+        "required": [
+          "id",
+          "titre",
+          "blocs"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^[a-z0-9-]+$",
+            "description": "Ex. comparaison-versions. Référencé par plan."
+          },
+          "titre": {
+            "type": "string",
+            "maxLength": 80
+          },
+          "blocs": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+              "$ref": "#/$defs/bloc"
+            }
+          }
+        }
+      }
+    },
+    "illustration": {
+      "type": "boolean",
+      "description": "Scénario fictif. Les exemples utilisent true."
+    },
+    "style": {
+      "enum": [
+        "clean",
+        "swiss",
+        "editorial",
+        "product"
+      ]
+    },
+    "visuels": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/visuel"
+      },
+      "minItems": 1,
+      "maxItems": 60
+    }
+  },
+  "$defs": {
+    "graphique": {
+      "type": "object",
+      "required": [
+        "unite",
+        "series"
+      ],
+      "additionalProperties": false,
+      "description": "Série temporelle dessinée en SVG par le script de génération (aucune capture d'écran requise).",
+      "properties": {
+        "unite": {
+          "type": "string",
+          "description": "Ex. ms, %, req/min."
+        },
+        "series": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 4,
+          "items": {
+            "type": "object",
+            "required": [
+              "nom",
+              "points"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "nom": {
+                "type": "string"
+              },
+              "points": {
+                "type": "array",
+                "minItems": 2,
+                "maxItems": 500,
+                "description": "Paires [horodatage ISO 8601, valeur].",
+                "items": {
+                  "type": "array",
+                  "prefixItems": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "number"
+                    }
+                  ],
+                  "minItems": 2,
+                  "maxItems": 2
+                }
+              }
+            }
+          }
+        },
+        "seuil": {
+          "type": "object",
+          "required": [
+            "valeur"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "valeur": {
+              "type": "number"
+            },
+            "libelle": {
+              "type": "string"
+            }
+          }
+        },
+        "surlignage": {
+          "type": "object",
+          "required": [
+            "debut",
+            "fin"
+          ],
+          "additionalProperties": false,
+          "description": "Période à préciser sous la courbe, par exemple la durée de l’incident.",
+          "properties": {
+            "debut": {
+              "type": "string"
+            },
+            "fin": {
+              "type": "string"
+            },
+            "libelle": {
+              "type": "string"
+            }
+          }
+        },
+        "reperes": {
+          "type": "array",
+          "maxItems": 5,
+          "items": {
+            "type": "object",
+            "required": [
+              "heure",
+              "libelle"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "heure": {
+                "type": "string"
+              },
+              "libelle": {
+                "type": "string"
+              }
+            }
+          }
+        }
+      }
+    },
+    "bloc": {
+      "type": "object",
+      "required": [
+        "type"
+      ],
+      "additionalProperties": false,
+      "description": "Bloc d’une section personnalisée. Renseigner le contenu correspondant au type de bloc.",
+      "properties": {
+        "type": {
+          "enum": [
+            "texte",
+            "liste",
+            "tableau",
+            "indicateurs",
+            "graphique",
+            "requete",
+            "extrait",
+            "encadre",
+            "image"
+          ]
+        },
+        "titre": {
+          "type": "string",
+          "description": "Sous-titre facultatif du bloc."
+        },
+        "libelle": {
+          "type": "string"
+        },
+        "source": {
+          "type": "string",
+          "description": "Identifiant d'une source (S1…)."
+        },
+        "texte": {
+          "type": "string"
+        },
+        "elements": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "string"
+          }
+        },
+        "ordonnee": {
+          "type": "boolean"
+        },
+        "colonnes": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "string"
+          }
+        },
+        "lignes": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 30,
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "indicateurs": {
+          "$ref": "#/properties/impact/properties/indicateurs"
+        },
+        "graphique": {
+          "$ref": "#/$defs/graphique"
+        },
+        "langageRequete": {
+          "type": "string"
+        },
+        "requete": {
+          "type": "string"
+        },
+        "lien": {
+          "type": "string"
+        },
+        "extrait": {
+          "type": "string"
+        },
+        "ton": {
+          "enum": [
+            "info",
+            "attention",
+            "critique"
+          ]
+        },
+        "image": {
+          "type": "string"
+        }
+      }
+    },
+    "taux": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "taux"
+        },
+        "titre": {
+          "type": "string",
+          "minLength": 1
+        },
+        "source": {
+          "type": "string",
+          "minLength": 1
+        },
+        "note": {
+          "type": "string",
+          "minLength": 1
+        },
+        "intervalleSecondes": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "points": {
+          "type": "array",
+          "items": {
+            "type": "array",
+            "prefixItems": [
+              {
+                "type": "string",
+                "minLength": 1
+              },
+              {
+                "type": "integer",
+                "minimum": 0
+              },
+              {
+                "type": "integer",
+                "minimum": 0
+              }
+            ],
+            "minItems": 3,
+            "maxItems": 3,
+            "description": "Début de tranche, erreurs, requêtes."
+          },
+          "minItems": 1,
+          "maxItems": 500
+        },
+        "seuil": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 100,
+          "description": "En pourcentage."
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "type",
+        "titre",
+        "source",
+        "intervalleSecondes",
+        "points"
+      ]
+    },
+    "repartition": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "repartition"
+        },
+        "titre": {
+          "type": "string",
+          "minLength": 1
+        },
+        "source": {
+          "type": "string",
+          "minLength": 1
+        },
+        "note": {
+          "type": "string",
+          "minLength": 1
+        },
+        "critere": {
+          "type": "string",
+          "minLength": 1
+        },
+        "unite": {
+          "type": "string",
+          "minLength": 1
+        },
+        "mode": {
+          "enum": [
+            "nombre",
+            "taux",
+            "part"
+          ]
+        },
+        "lignes": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "element": {
+                "type": "string",
+                "minLength": 1
+              },
+              "valeur": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "total": {
+                "type": "integer",
+                "minimum": 0
+              }
+            },
+            "additionalProperties": false,
+            "required": [
+              "element",
+              "valeur"
+            ]
+          },
+          "minItems": 1,
+          "maxItems": 100
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "type",
+        "titre",
+        "source",
+        "critere",
+        "unite",
+        "mode",
+        "lignes"
+      ]
+    },
+    "serie": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "serie"
+        },
+        "titre": {
+          "type": "string",
+          "minLength": 1
+        },
+        "source": {
+          "type": "string",
+          "minLength": 1
+        },
+        "note": {
+          "type": "string",
+          "minLength": 1
+        },
+        "graphique": {
+          "$ref": "#/$defs/graphique"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "type",
+        "titre",
+        "source",
+        "graphique"
+      ]
+    },
+    "diagramme": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "diagramme"
+        },
+        "titre": {
+          "type": "string",
+          "minLength": 1
+        },
+        "source": {
+          "type": "string",
+          "minLength": 1
+        },
+        "note": {
+          "type": "string",
+          "minLength": 1
+        },
+        "spec": {
+          "type": "object",
+          "required": [
+            "diagram_type",
+            "meta",
+            "schema_version"
+          ],
+          "description": "Spécification native validée par Archify."
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "type",
+        "titre",
+        "source",
+        "spec"
+      ]
+    },
+    "graphiqueArchify": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "archify"
+        },
+        "titre": {
+          "type": "string",
+          "minLength": 1
+        },
+        "source": {
+          "type": "string",
+          "minLength": 1
+        },
+        "note": {
+          "type": "string",
+          "minLength": 1
+        },
+        "mermaid": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "type",
+        "titre",
+        "source",
+        "mermaid"
+      ]
+    },
+    "visuel": {
+      "oneOf": [
+        {
+          "$ref": "#/$defs/taux"
+        },
+        {
+          "$ref": "#/$defs/repartition"
+        },
+        {
+          "$ref": "#/$defs/serie"
+        },
+        {
+          "$ref": "#/$defs/diagramme"
+        },
+        {
+          "$ref": "#/$defs/graphiqueArchify"
+        }
+      ]
+    }
+  }
+}
